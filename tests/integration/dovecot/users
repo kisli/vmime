@@ -1,0 +1,10 @@
+# Test accounts (see integrationTestUtils.hpp)
+#
+# - vmime: default account
+# - vmime-long: 400-character password, so that the initial response of
+#   SASL PLAIN exceeds the length limit of the POP3 and SMTP AUTH command
+# - vmime-quoted: password with characters which must be quoted or escaped
+
+vmime:{PLAIN}vmime-test
+vmime-long:{PLAIN}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+vmime-quoted:{PLAIN}pass "word" \ 42
