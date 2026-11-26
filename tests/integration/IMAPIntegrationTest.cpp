@@ -27,8 +27,30 @@
 #include "vmime/net/imap/IMAPSearchAttributes.hpp"
 #include "vmime/security/cert/defaultCertificateVerifier.hpp"
 
+#include <chrono>
+#include <thread>
+
 
 using namespace vmime::net::imap;
+
+
+/** Records the numbers of the messages added.
+  */
+class addedMessagesListener : public vmime::net::events::messageCountListener {
+
+public:
+
+	void messagesAdded(const vmime::shared_ptr <vmime::net::events::messageCountEvent>& event) {
+
+		added.push_back(event->getNumbers());
+	}
+
+	void messagesRemoved(const vmime::shared_ptr <vmime::net::events::messageCountEvent>& /* event */) {
+
+	}
+
+	std::vector <std::vector <size_t> > added;
+};
 
 
 VMIME_TEST_SUITE_BEGIN(IMAPIntegrationTest)
@@ -58,6 +80,9 @@ VMIME_TEST_SUITE_BEGIN(IMAPIntegrationTest)
 		VMIME_TEST(testSearch)
 		VMIME_TEST(testCopy)
 		VMIME_TEST(testDelete)
+		VMIME_TEST(testIdle_NewMessage)
+		VMIME_TEST(testIdle_Interrupt)
+		VMIME_TEST(testIdle_Timeout)
 	VMIME_TEST_LIST_END
 
 
@@ -602,6 +627,114 @@ VMIME_TEST_SUITE_BEGIN(IMAPIntegrationTest)
 
 		VASSERT_EQ("Subject 1", id1, getSubject(msgs[0]));
 		VASSERT_EQ("Subject 2", id3, getSubject(msgs[1]));
+	}
+
+	// A message added from another connection is reported during IDLE
+	void testIdle_NewMessage() {
+
+		testFolder tf;
+
+		vmime::shared_ptr <IMAPFolder> folder = vmime::dynamicCast <IMAPFolder>(tf.getFolder());
+
+		addedMessagesListener listener;
+		folder->addMessageCountListener(&listener);
+
+		bool added = false;
+
+		std::thread other([&]() {
+
+			try {
+
+				// Let the first connection start IDLE
+				std::this_thread::sleep_for(std::chrono::seconds(1));
+
+				vmime::shared_ptr <recordingTracer> tracer;
+				vmime::shared_ptr <vmime::net::store> store =
+					createStore("imap", SECURITY_TLS, defaultAccount(), tracer);
+
+				store->connect();
+
+				vmime::shared_ptr <vmime::net::folder> f =
+					store->getFolder(folder->getFullPath());
+
+				f->open(vmime::net::folder::MODE_READ_WRITE);
+
+				const vmime::string data = makeTestMessage(makeUniqueName("vmime-message"));
+				vmime::utility::inputStreamStringAdapter is(data);
+
+				f->addMessage(is, data.length());
+				f->close(false);
+
+				store->disconnect();
+
+				added = true;
+
+			} catch (...) {
+
+				// Checked below
+			}
+		});
+
+		IMAPFolder::IdleResult result = IMAPFolder::IDLE_TIMEOUT;
+
+		try {
+			result = folder->idle(20);
+		} catch (...) {
+			other.join();
+			folder->removeMessageCountListener(&listener);
+			throw;
+		}
+
+		other.join();
+		folder->removeMessageCountListener(&listener);
+
+		VASSERT_TRUE("Added", added);
+		VASSERT_EQ("Result", IMAPFolder::IDLE_CHANGES, result);
+		VASSERT_EQ("Count", 1, folder->getMessageCount());
+		VASSERT_EQ("Added events", 1, listener.added.size());
+		VASSERT_EQ("Added number", 1, listener.added[0][0]);
+	}
+
+	void testIdle_Interrupt() {
+
+		testFolder tf;
+
+		vmime::shared_ptr <IMAPFolder> folder = vmime::dynamicCast <IMAPFolder>(tf.getFolder());
+
+		std::thread other([&]() {
+
+			std::this_thread::sleep_for(std::chrono::seconds(1));
+			folder->interruptIdle();
+		});
+
+		IMAPFolder::IdleResult result = IMAPFolder::IDLE_TIMEOUT;
+
+		try {
+			result = folder->idle(20);
+		} catch (...) {
+			other.join();
+			throw;
+		}
+
+		other.join();
+
+		VASSERT_EQ("Result", IMAPFolder::IDLE_INTERRUPTED, result);
+
+		// The folder can be used after IDLE
+		VASSERT_NO_THROW("NOOP", folder->noop());
+		VASSERT_EQ("Count", 0, folder->getMessageCount());
+	}
+
+	void testIdle_Timeout() {
+
+		testFolder tf;
+
+		vmime::shared_ptr <IMAPFolder> folder = vmime::dynamicCast <IMAPFolder>(tf.getFolder());
+
+		VASSERT_EQ("Result", IMAPFolder::IDLE_TIMEOUT, folder->idle(2));
+
+		// The folder can be used after IDLE
+		VASSERT_NO_THROW("NOOP", folder->noop());
 	}
 
 VMIME_TEST_SUITE_END
