@@ -102,7 +102,8 @@ private:
 
 	void fetchCapabilities();
 	void invalidateCapabilities();
-	const std::vector <string> getCapabilities();
+	std::vector <string> getCapabilities();
+	bool hasCapability(const string& capa);
 
 	void internalDisconnect();
 

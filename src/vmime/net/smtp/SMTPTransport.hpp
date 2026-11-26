@@ -37,6 +37,9 @@
 
 #include "vmime/net/smtp/SMTPServiceInfos.hpp"
 #include "vmime/net/smtp/SMTPConnection.hpp"
+#include "vmime/net/smtp/SMTPCommand.hpp"
+
+#include <functional>
 
 
 namespace vmime {
@@ -45,6 +48,7 @@ namespace smtp {
 
 
 class SMTPCommand;
+class SMTPCommandSet;
 
 
 /** SMTP transport service.
@@ -61,7 +65,7 @@ public:
 
 	~SMTPTransport();
 
-	const string getProtocolName() const;
+	string getProtocolName() const;
 
 	static const serviceInfos& getInfosInstance();
 	const serviceInfos& getInfos() const;
@@ -100,6 +104,71 @@ public:
 private:
 
 	static bool mailboxNeedsUTF8(const mailbox& mb);
+	static bool componentNeedsUTF8(component& comp);
+	static bool componentHas8bitBody(component& comp);
+
+	/** Check whether the SMTPUTF8 extension (RFC 6531) is needed to send
+	  * a message, and ensure that it is supported by the server.
+	  *
+	  * @param expeditor expeditor mailbox
+	  * @param recipients list of recipient mailboxes
+	  * @param sender envelope sender (if empty, expeditor will be used)
+	  * @param msg message to send, or NULL if only the envelope is known
+	  * @param options send options
+	  * @return true if the SMTPUTF8 extension must be used, false otherwise
+	  * @throw SMTPUTF8ExtensionNotSupportedException if the SMTPUTF8
+	  * extension is needed but not supported by the server (or if the
+	  * server does not announce 8BITMIME along with it)
+	  */
+	bool needSMTPUTF8(
+		const mailbox& expeditor,
+		const mailboxList& recipients,
+		const mailbox& sender,
+		const shared_ptr <vmime::message>& msg,
+		const sendOptions& options
+	) const;
+
+	/** Return the type with which a message must be declared (RFC 6152,
+	  * RFC 3030), and ensure that the server supports it.
+	  *
+	  * @param utf8 true if the SMTPUTF8 extension is used
+	  * @param has8bitData true if the message is known to contain 8-bit data
+	  * @param hasBinaryData true if the message is known to contain binary data
+	  * @param options send options
+	  * @return type of the message data
+	  * @throw SMTP8BITMIMEExtensionNotSupportedException if the message must
+	  * be declared as 8-bit but the server does not support 8BITMIME
+	  * @throw SMTPBINARYMIMEExtensionNotSupportedException if the message
+	  * must be declared as binary but BINARYMIME cannot be used
+	  */
+	SMTPCommand::BodyType getBodyType(
+		const bool utf8,
+		const bool has8bitData,
+		const bool hasBinaryData,
+		const sendOptions& options
+	);
+
+	/** Prepare a message object to be sent: the parts which cannot be sent
+	  * as is (binary data, or 8-bit data if the server does not support
+	  * 8BITMIME) are converted if needed (see SMTPSendOptions::setConvertParts()).
+	  *
+	  * @param msg message to send
+	  * @param options send options
+	  * @param hasBinaryData set to true if the message to send contains parts
+	  * declared as binary, which must then be sent with BINARYMIME
+	  * @return message to send: the specified one, or a converted copy
+	  * @throw SMTPBINARYMIMEExtensionNotSupportedException if a part declared
+	  * as binary cannot be sent nor converted
+	  * @throw SMTPUndeclaredBinaryDataException if a part contains binary
+	  * data, but is declared as 7bit or 8bit, and cannot be converted
+	  * @throw SMTP8BITMIMEExtensionNotSupportedException if a part contains
+	  * 8-bit data, which the server does not support, and cannot be converted
+	  */
+	shared_ptr <vmime::message> prepareMessage(
+		const shared_ptr <vmime::message>& msg,
+		const sendOptions& options,
+		bool& hasBinaryData
+	);
 
 	/** Send the MAIL and RCPT commands to the server, checking the
 	  * response, and using pipelining if supported by the server.
@@ -108,6 +177,8 @@ private:
 	  * @param expeditor expeditor mailbox
 	  * @param recipients list of recipient mailboxes
 	  * @param sender envelope sender (if empty, expeditor will be used)
+	  * @param utf8 if true, the SMTPUTF8 extension will be used
+	  * @param bodyType type with which the message data is declared
 	  * @param sendDATACommand if true, the DATA command will be sent
 	  * @param size message size, in bytes (or 0, if not known)
 	  * @param dsnAttributes attributes for Delivery Status Notification (if needed)
@@ -116,9 +187,87 @@ private:
 		const mailbox& expeditor,
 		const mailboxList& recipients,
 		const mailbox& sender,
+		const bool utf8,
+		const SMTPCommand::BodyType bodyType,
 		bool sendDATACommand,
 		const size_t size,
 		const sendOptions& options = sendOptions()
+	);
+
+	/** Throw the exception for a MAIL or RCPT command rejected by the
+	  * server. With pipelining, the responses to the next commands are
+	  * read first, as they have already been sent: if the DATA command
+	  * has been accepted, the transaction is ended without delivering
+	  * any message.
+	  *
+	  * @param commands envelope commands, the last command sent being
+	  * the one which has been rejected
+	  * @param resp response to the rejected command
+	  * @param sendDATACommand if true, the DATA command is the last
+	  * command of the envelope
+	  * @param recipientAccepted true if a recipient has already been
+	  * accepted in the envelope
+	  */
+	void throwEnvelopeError(
+		const shared_ptr <SMTPCommandSet>& commands,
+		const shared_ptr <SMTPResponse>& resp,
+		const bool sendDATACommand,
+		bool recipientAccepted
+	);
+
+	/** Send the message data, after the DATA command has been accepted,
+	  * and check the response.
+	  *
+	  * @param is input stream provider (message data)
+	  * @param size size of the message data
+	  * @param progress progress listener, or NULL if not used
+	  * @param bodyType type with which the message data has been declared:
+	  * the data must not contain other data (8-bit or binary)
+	  * @param canonicalize if true, line endings are converted to CRLF
+	  * (for raw message data, which may use another convention)
+	  */
+	void sendData(
+		utility::inputStream& is,
+		const size_t size,
+		utility::progressListener* progress,
+		const SMTPCommand::BodyType bodyType,
+		const bool canonicalize
+	);
+
+	/** Return whether the CHUNKING extension (RFC 3030) can be used: it must
+	  * be supported by the server, and enabled in the service properties.
+	  *
+	  * @return true if the message data can be sent with BDAT commands
+	  */
+	bool canUseChunking();
+
+	/** Return whether the BINARYMIME extension (RFC 3030) can be used: it
+	  * must be supported by the server, and the CHUNKING extension must
+	  * also be usable.
+	  *
+	  * @return true if binary data can be sent
+	  */
+	bool canUseBinaryMIME();
+
+	/** Send the message data with BDAT commands (CHUNKING extension), after
+	  * the envelope has been sent, and check the responses. If undeclared
+	  * 8-bit or binary data is found, the transfer is cancelled before it
+	  * is sent, so that the connection remains usable.
+	  *
+	  * @param writeData function which writes the message data to a stream
+	  * @param size size of the message data (estimated, if not known)
+	  * @param progress progress listener, or NULL if not used
+	  * @param bodyType type with which the message data has been declared:
+	  * the data must not contain other data (8-bit or binary)
+	  * @param canonicalize if true, line endings are converted to CRLF
+	  * (for raw message data, which may use another convention)
+	  */
+	void sendChunks(
+		const std::function <void (utility::outputStream&)>& writeData,
+		const size_t size,
+		utility::progressListener* progress,
+		const SMTPCommand::BodyType bodyType,
+		const bool canonicalize
 	);
 
 

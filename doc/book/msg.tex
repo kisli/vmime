@@ -136,6 +136,35 @@ for (int i = 0 ; i < mp.getTextPartCount() ; ++i) {
 \end{lstlisting}
 
 
+\subsection{Non-ASCII text in header fields} % --------------------------------
+
+Non-ASCII text in header fields is usually encoded (RFC 2047 encoded-words,
+RFC 2231 parameter values), and the encoding tells its charset. Some messages
+contain unencoded non-ASCII text, though: internationalized messages, in which
+it is UTF-8\footnote{See RFC 6532: \url{https://www.rfc-editor.org/rfc/rfc6532}},
+but also messages from mailers which do not follow the standards, and write it
+in another charset.
+
+VMime interprets such text as UTF-8. If you have to parse messages in which it
+is not valid UTF-8, you can set the charset to use instead in the parsing
+context:
+
+\begin{lstlisting}
+vmime::parsingContext ctx;
+ctx.setHeaderFallbackCharset(vmime::charset("iso-8859-1"));
+
+vmime::shared_ptr <vmime::message> msg = vmime::make_shared <vmime::message>();
+msg->parse(ctx, data);
+\end{lstlisting}
+
+Valid UTF-8 text is still interpreted as UTF-8, so internationalized messages
+are parsed correctly whatever the fallback charset. This option only applies
+to header fields: the charset of a text body is given by its
+{\vcode Content-Type} field. You can also set it in the default parsing context
+({\vcode vmime::parsingContext::getDefaultContext()}), which is used when no
+context is given.
+
+
 % ============================================================================
 \section{Building messages}
 
@@ -246,6 +275,53 @@ try {
 }
 \end{lstlisting}
 
+Values which are written as is in header fields, like domain names, media
+types or message identifiers, cannot contain line breaks, which would end the
+field and start another one, or the body: when generating a header field,
+{\vcode vmime::exceptions::invalid\_argument} is thrown if it contains a CR or
+LF which is not part of a fold (RFC 5322, section 2.2.3). Text, like the
+subject or display names, is encoded instead.
+
+
+\subsection{Internationalized domain names} % --------------------------------
+
+Domain names can contain non-ASCII characters, as specified by
+IDNA2008\footnote{See RFC 5890: \url{https://www.rfc-editor.org/rfc/rfc5890}}.
+In header fields, they are usually written in ASCII, as A-labels
+({\vcode xn-{}-...}). VMime gives the domain names of email addresses in
+UTF-8: when parsing, {\vcode xn-{}-bcher-kva.example} gives
+{\vcode bücher.example}. Only valid A-labels are decoded: a label which only
+looks like one is kept as is, so that it cannot be displayed as another
+domain name.
+
+When generating, non-ASCII domain names are written as A-labels, unless
+internationalized email is enabled in the generation context. They are first
+mapped as specified by UTS \#46\footnote{See \url{https://www.unicode.org/reports/tr46/}}
+(non-transitional processing), so that {\vcode BÜCHER.example} also gives
+{\vcode xn-{}-bcher-kva.example}. When internationalized email is enabled,
+they are written in UTF-8, as U-labels, with the same mapping:
+{\vcode BÜCHER.example} gives {\vcode bücher.example}. A domain name which is
+not valid cannot be converted: it is written as is, in UTF-8.
+
+This needs the GNU Libidn2 library or ICU (see the {\vcode VMIME\_IDNA\_LIB}
+build option): without them, domain names are not converted. You can check it
+with {\vcode vmime::utility::idna::isSupported()}, and convert domain names
+yourself:
+
+\begin{lstlisting}
+vmime::string ascii;
+
+if (vmime::utility::idna::toASCII("bücher.example", ascii)) {
+   // ascii is "xn--bcher-kva.example"
+} else {
+   // Not a valid domain name, or no IDNA support
+}
+
+// "bücher.example"
+vmime::string domain =
+   vmime::utility::idna::toUnicode("xn--bcher-kva.example");
+\end{lstlisting}
+
 
 \subsection{Adding an attachment} % ------------------------------------------
 
@@ -258,7 +334,7 @@ previous example to attach a file to the message:
 vmime::shared_ptr <vmime::fileAttachment> att =
    vmime::make_shared <vmime::fileAttachment>(
       /* full path to file */  "/home/vincent/paris.jpg",
-      /* content type */       vmime::mediaType("image/jpeg),
+      /* content type */       vmime::mediaType("image/jpeg"),
       /* description */        vmime::text("My holidays in Paris")
    );
 
@@ -369,7 +445,7 @@ const vmime::string cid = textPart.addObject(
 
 
 % ============================================================================
-\section{Working with attachments: the attachment helper}
+\section{Working with attachments: the attachment helper\label{msg-attachment-helper}}
 
 The {\vcode attachmentHelper} object allows listing all attachments in a
 message, as well as adding new attachments, without using the
@@ -389,7 +465,7 @@ if (vmime::attachmentHelper::isBodyPartAnAttachment(part)) {
 
    // The body part contains an attachment, get it
    vmime::shared_ptr <const vmime::attachment> attach =
-      attachmentHelper::getBodyPartAttachment(part);
+      vmime::attachmentHelper::getBodyPartAttachment(part);
 
    // Extract attachment data to standard output
    vmime::utility::outputStreamAdapter out(std::cout);
@@ -402,8 +478,8 @@ You can also easily extract all attachments from a message:
 \begin{lstlisting}[caption={Extracting all attachments from a message}]
 vmime::shared_ptr <vmime::message> msg;  // suppose we have a message
 
-const std::vector <ref <const attachment> > atts =
-   attachmentHelper::findAttachmentsInMessage(msg);
+const std::vector <vmime::shared_ptr <const vmime::attachment> > atts =
+   vmime::attachmentHelper::findAttachmentsInMessage(msg);
 \end{lstlisting}
 
 Finally, the {\vcode attachmentHelper} object can be used to add an
@@ -420,7 +496,7 @@ vmime::shared_ptr <vmime::message> msg;  // suppose we have a message
 vmime::shared_ptr <vmime::fileAttachment> att =
    vmime::make_shared <vmime::fileAttachment>(
       /* full path to file */  "/home/vincent/paris.jpg",
-      /* content type */       vmime::mediaType("image/jpeg),
+      /* content type */       vmime::mediaType("image/jpeg"),
       /* description */        vmime::text("My holidays in Paris")
    );
 

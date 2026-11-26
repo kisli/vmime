@@ -32,6 +32,7 @@
 #include "vmime/net/socket.hpp"
 #include "vmime/net/tracer.hpp"
 
+#include "vmime/exception.hpp"
 #include "vmime/mailbox.hpp"
 #include "vmime/utility/outputStreamAdapter.hpp"
 #include "vmime/utility/details/classicOStringStream.hpp"
@@ -99,46 +100,128 @@ shared_ptr <SMTPCommand> SMTPCommand::STARTTLS() {
 }
 
 
+// Write the address of a mailbox in a MAIL or RCPT command, as in header
+// fields. With SMTPUTF8, it is written in UTF-8, with the domain part as
+// U-labels (RFC 6531, section 3.3). Without it, the domain part must be
+// written as IDNA A-labels, even if Internationalized Email is enabled in
+// the default context.
+static void writeAddress(std::ostream& cmd, const mailbox& mbox, const bool utf8) {
+
+	generationContext ctx(generationContext::getDefaultContext());
+	ctx.setInternationalizedEmailSupport(utf8);
+	ctx.setMaxLineLength(lineLengthLimits::infinite);
+
+	vmime::utility::outputStreamAdapter cmd2(cmd);
+	mbox.getEmail().generate(ctx, cmd2);
+}
+
+
+// Write a value encoded as xtext (RFC 3461, section 4)
+static void writeXText(std::ostream& cmd, const string& value) {
+
+	for (const char c : value) {
+
+		const unsigned char k = static_cast <unsigned char>(c);
+
+		if (k >= '!' && k <= '~' && c != '+' && c != '=') {
+			cmd << c;
+		} else {
+			cmd << '+' << "0123456789ABCDEF"[k / 16] << "0123456789ABCDEF"[k % 16];
+		}
+	}
+}
+
+
+// Write the ORCPT parameter of a RCPT command: when a message is initially
+// submitted, this is the same address as in the command (RFC 3461, section 4.2)
+static void writeOriginalRecipient(std::ostream& cmd, const string& address) {
+
+	bool ascii = true;
+
+	for (const char c : address) {
+
+		if (static_cast <unsigned char>(c) >= 128) {
+			ascii = false;
+		}
+	}
+
+	utility::details::classicOStringStream param;
+	param << dsn::ORCPT << "=";
+
+	if (ascii) {
+
+		param << "rfc822;";
+		writeXText(param, address);
+
+	} else {
+
+		// The "rfc822" type only allows US-ASCII addresses: use the "utf-8" type,
+		// in the utf-8-addr-unitext form (RFC 6533, section 3)
+		param << "utf-8;";
+
+		for (const char c : address) {
+
+			const unsigned char k = static_cast <unsigned char>(c);
+
+			if (k <= ' ' || k == 127 || c == '\\' || c == '+' || c == '=') {
+				param << "\\x{" << "0123456789ABCDEF"[k / 16] << "0123456789ABCDEF"[k % 16] << "}";
+			} else {
+				param << c;
+			}
+		}
+	}
+
+	// Servers must accept an ORCPT parameter of up to 500 characters (RFC 3461,
+	// sections 4.2 and 5.4): as it is optional, it is not sent if it is longer
+	const string str = param.str();
+
+	if (str.length() <= 500) {
+		cmd << " " << str;
+	}
+}
+
+
 // static
 shared_ptr <SMTPCommand> SMTPCommand::MAIL(
 	const mailbox& mbox, const bool utf8,
 	const shared_ptr <const DSNAttributes>& dsnAttrs
 ) {
 
-	return MAIL(mbox, utf8, 0, dsnAttrs);
+	return MAIL(mbox, utf8, BODY_7BIT, 0, dsnAttrs);
 }
 
 
 // static
 shared_ptr <SMTPCommand> SMTPCommand::MAIL(
-	const mailbox& mbox, const bool utf8, const size_t size,
+	const mailbox& mbox, const bool utf8, const BodyType bodyType, const size_t size,
 	const shared_ptr <const DSNAttributes>& dsnAttrs
 ) {
 
 	utility::details::classicOStringStream cmd;
 	cmd << "MAIL FROM:<";
-
-	if (utf8) {
-
-		cmd << mbox.getEmail().toText().getConvertedText(vmime::charsets::UTF_8);
-
-	} else {
-
-		vmime::utility::outputStreamAdapter cmd2(cmd);
-		mbox.getEmail().generate(cmd2);
-	}
-
+	writeAddress(cmd, mbox, utf8);
 	cmd << ">";
 
 	if (dsnAttrs && !dsnAttrs->getReturnFormat().empty()) {
 		cmd << " " << dsn::RET << "=" << dsnAttrs->getReturnFormat();
 	}
 	if (dsnAttrs && !dsnAttrs->getEnvelopId().empty()) {
-		cmd << " " << dsn::ENVID << "=<" << dsnAttrs->getEnvelopId() << ">";
+		// The envelope identifier is sent as is, encoded as xtext (RFC 3461, section 4.4)
+		cmd << " " << dsn::ENVID << "=";
+		writeXText(cmd, dsnAttrs->getEnvelopId());
 	}
 
 	if (utf8) {
 		cmd << " SMTPUTF8";
+	}
+
+	// Binary data must be declared (RFC 3030, section 3), as well as 8-bit
+	// data (RFC 6152, section 3), and an internationalized message contains
+	// 8-bit data (RFC 6531, section 1)
+	if (bodyType == BODY_BINARYMIME) {
+		cmd << " BODY=BINARYMIME";
+	} else if (utf8 || bodyType == BODY_8BITMIME) {
+		cmd << " BODY=8BITMIME";
 	}
 
 	if (size != 0) {
@@ -155,23 +238,18 @@ shared_ptr <SMTPCommand> SMTPCommand::RCPT(
 	const shared_ptr <const DSNAttributes>& dsnAttrs
 ) {
 
+	utility::details::classicOStringStream address;
+	writeAddress(address, mbox, utf8);
+
 	utility::details::classicOStringStream cmd;
-	cmd << "RCPT TO:<";
-
-	if (utf8) {
-
-		cmd << mbox.getEmail().toText().getConvertedText(vmime::charsets::UTF_8);
-
-	} else {
-
-		vmime::utility::outputStreamAdapter cmd2(cmd);
-		mbox.getEmail().generate(cmd2);
-	}
-
-	cmd << ">";
+	cmd << "RCPT TO:<" << address.str() << ">";
 
 	if (dsnAttrs && !dsnAttrs->getNotificationConditions().empty()) {
 		cmd << " " << dsn::NOTIFY << "=" << dsnAttrs->getNotificationConditions();
+	}
+
+	if (dsnAttrs) {
+		writeOriginalRecipient(cmd, address.str());
 	}
 
 	return createCommand(cmd.str());
@@ -223,6 +301,12 @@ shared_ptr <SMTPCommand> SMTPCommand::QUIT() {
 // static
 shared_ptr <SMTPCommand> SMTPCommand::createCommand(const string& text, const string& traceText) {
 
+	// CR and LF may only end a command (RFC 5321, section 2.3.8): elsewhere,
+	// eg. in an address, they would start another one, as NUL might
+	if (text.find_first_of(string("\r\n\0", 3)) != string::npos) {
+		throw exceptions::invalid_argument();
+	}
+
 	if (traceText.empty()) {
 		return shared_ptr <SMTPCommand>(new SMTPCommand(text, text));
 	} else {
@@ -231,13 +315,13 @@ shared_ptr <SMTPCommand> SMTPCommand::createCommand(const string& text, const st
 }
 
 
-const string SMTPCommand::getText() const {
+string SMTPCommand::getText() const {
 
 	return m_text;
 }
 
 
-const string SMTPCommand::getTraceText() const {
+string SMTPCommand::getTraceText() const {
 
 	return m_traceText;
 }

@@ -58,7 +58,7 @@ public:
 	  *
 	  * @return current MIME prolog text
 	  */
-	const string getPrologText() const;
+	string getPrologText() const;
 
 	/** Sets the prolog text used when generating MIME body parts. This text
 	  * appears before the part, and should be displayed by MUAs which do not
@@ -72,7 +72,7 @@ public:
 	  *
 	  * @return current MIME epilog text
 	  */
-	const string getEpilogText() const;
+	string getEpilogText() const;
 
 	/** Sets the epilog text used when generating MIME body parts. This test
 	  * appears after the part, and should be displayed by MUAs which do not
@@ -104,8 +104,11 @@ public:
 	enum EncodedParameterValueModes {
 
 		PARAMETER_VALUE_NO_ENCODING,          /**< Only generate 7-bit (ASCII-only) values,
-		                                           even if the value contains non-ASCII chars or
-		                                           if folding is needed. */
+		                                           even if the value contains non-ASCII chars,
+		                                           which are removed with control chars, or if
+		                                           folding is needed: a long value is folded
+		                                           at white-space, else written on a longer
+		                                           line. */
 		PARAMETER_VALUE_RFC2047_ONLY,         /**< Only generate RFC-2047 values (do not use
 		                                           RFC-2231). This is non-standard but most
 		                                           mail clients support it. */

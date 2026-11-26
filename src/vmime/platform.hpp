@@ -72,14 +72,14 @@ public:
 		  *
 		  * @return current date and time
 		  */
-		virtual const datetime getCurrentLocalTime() const = 0;
+		virtual datetime getCurrentLocalTime() const = 0;
 
 		/** Return the host name of the system.
 		  * Used when generating message ids.
 		  *
 		  * @return host name
 		  */
-		virtual const string getHostName() const = 0;
+		virtual string getHostName() const = 0;
 
 		/** Return the current process identifier.
 		  * Used when generating random strings (part boundaries or message ids).
@@ -99,7 +99,7 @@ public:
 		  *
 		  * @return local charset
 		  */
-		virtual const charset getLocalCharset() const = 0;
+		virtual charset getLocalCharset() const = 0;
 
 #if VMIME_HAVE_MESSAGING_FEATURES
 		/** Return a pointer to the default socket factory for
@@ -138,15 +138,20 @@ public:
 	};
 
 
+	/** Install a custom platform handler. Threads that already obtained the
+	  * previous handler keep using it until their next call to getHandler().
+	  */
 	template <class TYPE>
 	static void setHandler() {
-		sm_handler = vmime::make_shared <TYPE>();
+		installHandler(vmime::make_shared <TYPE>());
 	}
 
 	static shared_ptr <handler> getDefaultHandler();
 	static shared_ptr <handler> getHandler();
 
 private:
+
+	static void installHandler(shared_ptr <handler> h);
 
 	static shared_ptr <handler> sm_handler;
 };

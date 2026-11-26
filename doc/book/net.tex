@@ -329,7 +329,7 @@ the user to enter her/his credentials:
 \begin{lstlisting}[caption={A simple interactive authenticator}]
 class myAuthenticator : public vmime::security::defaultAuthenticator {
 
-   const string getUsername() const {
+   string getUsername() const {
 
       std::cout << "Enter your username: " << std::endl;
 
@@ -339,7 +339,7 @@ class myAuthenticator : public vmime::security::defaultAuthenticator {
       return res;
    }
 
-   const string getPassword() const {
+   string getPassword() const {
 
       std::cout << "Enter your password: " << std::endl;
 
@@ -395,7 +395,7 @@ class mySASLAuthenticator : public vmime::security::sasl::defaultSASLAuthenticat
 
    typedef vmime::security::sasl::SASLMechanism mechanism;  // save us typing
 
-   const std::vector <vmime::shared_ptr <mechanism> > getAcceptableMechanisms(
+   std::vector <vmime::shared_ptr <mechanism> > getAcceptableMechanisms(
       const std::vector <vmime::shared_ptr <mechanism> >& available,
       const vmime::shared_ptr <mechanism>& suggested
    ) const {
@@ -544,7 +544,7 @@ public:
 
    }
 
-   const vmime::string getAccessToken() const {
+   vmime::string getAccessToken() const {
 
       // Return a valid access token, eg. obtained from the refresh
       // token if the current access token has expired
@@ -621,6 +621,171 @@ setting properties on the session with the correct prefix):
 tr->setProperty("options.need-authentication", true);
 tr->setProperty("auth.username", "user");
 tr->setProperty("auth.password", "password");
+\end{lstlisting}
+
+If an address has a non-ASCII local part (for example, \emph{josé@example.org}),
+the SMTP service sends the message with the SMTPUTF8
+extension\footnote{See RFC 6531: \url{https://www.rfc-editor.org/rfc/rfc6531}},
+and the header fields of the message are written in UTF-8 (RFC 6532), with
+non-ASCII domain names as U-labels, also in the envelope. As the
+message then contains 8-bit data, it is also declared with {\vcode BODY=8BITMIME}
+(RFC 6152). All the addresses are taken into account: those of the envelope,
+but also those of the header fields which are not part of the envelope, like
+\emph{Reply-To}.
+Otherwise, the extension is not used, even if the server supports it:
+non-ASCII text in header fields is encoded as usual, and non-ASCII domain
+names are written as IDNA A-labels ({\vcode xn-{}-...}). A domain name which
+cannot be written as A-labels also needs SMTPUTF8: it is not a valid
+internationalized domain name, or VMime was built without IDNA support.
+
+If an address needs SMTPUTF8 but the server does not support it, the message
+cannot be sent (RFC 6531, section 3.2), and an exception is thrown before any
+command is sent to the server. This is also the case if the server does not
+announce the 8BITMIME extension, which RFC 6531 requires along with SMTPUTF8:
+
+\begin{lstlisting}
+try {
+
+   tr->send(msg);
+
+} catch (vmime::net::smtp::SMTPUTF8ExtensionNotSupportedException& e) {
+
+   // The server does not support internationalized addresses
+}
+\end{lstlisting}
+
+When you send raw message data, VMime does not parse it: only the addresses of
+the envelope tell whether SMTPUTF8 is needed. If the header fields of the data
+contain UTF-8 (RFC 6532), you have to tell it with the SMTP send options, so
+that the message is sent with SMTPUTF8 (the exception above is thrown if the
+server does not support it):
+
+\begin{lstlisting}
+vmime::net::smtp::SMTPSendOptions options;
+options.setInternationalizedMessage(true);
+
+tr->send(
+   from, to, is, msgData.length(),
+   /* progress */ NULL, /* sender */ vmime::mailbox(), options
+);
+\end{lstlisting}
+
+A message which contains 8-bit data must be declared with
+{\vcode BODY=8BITMIME}\footnote{See RFC 6152: \url{https://www.rfc-editor.org/rfc/rfc6152}},
+which needs the 8BITMIME extension. VMime does not generate such messages by
+itself, as it encodes text and attachments (quoted-printable, base64), but
+a message which was received and is sent again may have parts with the
+{\vcode 8bit} encoding. VMime finds them in a message object, and declares the
+message as 8-bit. If the server does not support 8BITMIME (eg. some submission
+servers), these parts are converted to 7-bit data, which RFC 6152 allows: they
+are encoded in Quoted-Printable (text) or Base64, as described below for binary
+data. A {\vcode message/rfc822} part cannot be encoded: if it contains 8-bit
+data, the message cannot be sent, and
+{\vcode vmime::net::smtp::SMTP8BITMIMEExtensionNotSupportedException} is thrown
+before any command is sent to the server (as when the conversion is disabled).
+
+However, some messages contain 8-bit data in parts which are not declared as
+such, and raw message data is not parsed. So, if a message has not been
+declared as 8-bit, its data is checked while it is sent, and an exception is
+thrown if it contains 8-bit data: the message is not delivered, and you have
+to send it again, declared as 8-bit with the SMTP send options:
+
+\begin{lstlisting}
+try {
+
+   tr->send(msg);
+
+} catch (vmime::net::smtp::SMTPUndeclared8bitDataException& e) {
+
+   vmime::net::smtp::SMTPSendOptions options;
+   options.set8bitMessage(true);
+
+   tr->send(msg, /* progress */ NULL, options);
+}
+\end{lstlisting}
+
+If the server supports the CHUNKING extension, the transfer is cancelled
+before any 8-bit data is sent, and the connection remains usable. Otherwise,
+raw message data is sent with the DATA command, whose transfer cannot be
+cancelled: the connection is closed, and you have to connect again (a message
+object is generated before it is sent in this case, so it is declared as
+8-bit if needed, and this exception is not thrown). To send a message object
+again, it must also be generated again, which is not possible if the data of
+a part can only be read once (eg. from a socket).
+
+Previous versions of VMime sent raw data which contains 8-bit data without
+declaring it, which RFC 6152 forbids. If you send raw messages which may
+contain 8-bit data (for example, messages received from another server),
+declare them as 8-bit from the start, with {\vcode options.set8bitMessage(true)}.
+
+Binary data (NUL, or lines longer than 998 octets) is not allowed in 7-bit
+and 8-bit data (RFC 2045). A message which contains binary data, like a part
+with the {\vcode binary} encoding, must be declared with {\vcode BODY=BINARYMIME},
+which needs the BINARYMIME extension, and can only be used with the CHUNKING
+extension\footnote{See RFC 3030: \url{https://www.rfc-editor.org/rfc/rfc3030}}.
+At the time of writing, few servers support it (eg. Microsoft Exchange).
+
+If BINARYMIME cannot be used, the parts of a message object which cannot be
+sent as is are converted: the parts declared as binary are encoded in Base64,
+which keeps their data as is, and the parts declared as 7bit or 8bit which
+contain binary data are encoded in Quoted-Printable (text) or Base64. The
+latter are converted even if BINARYMIME can be used, as they are not valid.
+The conversion is done in a copy of the message, which shares the data of the
+parts: the message object itself is not modified. A {\vcode message/rfc822}
+part cannot be encoded: if it contains binary data, and BINARYMIME cannot be
+used, {\vcode vmime::net::smtp::SMTPBINARYMIMEExtensionNotSupportedException}
+is thrown. You can disable the conversion, so that an exception is thrown
+instead:
+
+\begin{lstlisting}
+vmime::net::smtp::SMTPSendOptions options;
+options.setConvertParts(false);
+\end{lstlisting}
+
+Raw message data is never converted. If it contains binary data, declare it
+with {\vcode options.setBinaryMessage(true)}: it is then sent as is, without
+converting its line endings, and the exception above is thrown before any
+command is sent if BINARYMIME cannot be used. Otherwise, as for 8-bit data,
+the data is checked while it is sent, and
+{\vcode vmime::net::smtp::SMTPUndeclaredBinaryDataException} is thrown if it
+contains binary data (or the exception above, if BINARYMIME cannot be used).
+
+The size of raw message data is declared to the server, if it supports the
+SIZE extension, and this size should not be lower than the actual size (RFC
+1870, section 6). As VMime converts bare LF and CR to CRLF when sending raw
+message data (except binary data), the size you give should be the one of the
+data with CRLF line endings.
+
+Values written in commands, like addresses, DSN attributes or user names,
+cannot contain line breaks, which would end the command and start another
+one: {\vcode vmime::exceptions::invalid\_argument} is thrown before the
+command is sent if it contains CR, LF or NUL. This also applies to IMAP and
+POP3 commands.
+
+If the server rejects the sender or a recipient, the message is not sent to
+any recipient, and an exception is thrown for the first rejected command, with
+the response of the server (see the example below). The connection usually
+remains usable. However, with
+pipelining\footnote{See RFC 2920: \url{https://www.rfc-editor.org/rfc/rfc2920}},
+the envelope is sent along with the DATA command (unless the message is sent
+with CHUNKING), which the server may accept even if a recipient has been
+rejected: the connection is then closed, so that the message is not delivered
+to the other recipients, and you have to connect again:
+
+\begin{lstlisting}
+try {
+
+   tr->send(msg);
+
+} catch (vmime::net::smtp::SMTPCommandError& e) {
+
+   // e.command() is the rejected command, and e.statusCode()
+   // the reply code of the server (eg. 550)
+
+   if (!tr->isConnected()) {
+      tr->connect();
+   }
+}
 \end{lstlisting}
 
 
@@ -755,7 +920,7 @@ The following code shows how to list all the messages in a folder, and
 retrieve basic information to show them to the user:
 
 \begin{lstlisting}[caption={Fetching information about multiple messages}]
-std::vector <ref <vmime::net::message> > allMessages =
+std::vector <vmime::shared_ptr <vmime::net::message> > allMessages =
    folder->getMessages(vmime::net::messageSet::byNumber(1, -1));
       // -1 is a special value to mean "the number of the last message in the folder"
 
@@ -841,6 +1006,44 @@ Suppose we have a message with the following structure:
 The previous example will extract the header and body of the \emph{image/jpeg}
 part.
 
+\subsection{Finding attachments} % --------------------------------------------
+
+The structure of a message is enough to know which parts are attachments,
+and what their names are: nothing else needs to be downloaded, not even the
+header of the parts. The {\vcode findAttachments()} method on a
+{\vcode vmime::net::messageStructure} object returns the parts which are
+attachments, using the same rules as the attachment helper (see Section
+\ref{msg-attachment-helper}). For a single part, call
+{\vcode isAttachment()} on a {\vcode vmime::net::messagePart} object.
+
+\begin{lstlisting}[caption={Finding attachments in the structure of a message}]
+// Only the structure is needed
+folder->fetchMessage(msg, vmime::net::fetchAttributes::STRUCTURE);
+
+const std::vector <vmime::shared_ptr <const vmime::net::messagePart> > atts =
+   msg->getStructure()->findAttachments();
+
+vmime::charset ch(vmime::charsets::UTF_8);
+
+for (const auto& part : atts) {
+
+   // Print the file name and the size of the attachment
+   std::cout << part->getName().getConvertedText(ch)
+             << " (" << part->getSize() << " bytes)" << std::endl;
+}
+\end{lstlisting}
+
+As with the attachment helper, the {\vcode INLINE\_OBJECTS} option of
+{\vcode findAttachments()} and {\vcode isAttachment()} also returns the
+objects which are embedded in the message, such as the images of a HTML
+text.
+
+The name of a part is the \emph{filename} parameter of its
+\emph{Content-Disposition} field or, if there is none, the \emph{name}
+parameter of its \emph{Content-Type} field. It is decoded if needed (RFC-2231
+or RFC-2047 encoding), so you should use {\vcode getConvertedText()} to get
+it in the charset you need.
+
 \subsection{Deleting messages} % ---------------------------------------------
 
 The following example will delete the second and the third message from the
@@ -873,10 +1076,10 @@ store.
 Currently, there are three types of event:
 
 \begin{itemize}
-\item {\bf message change}: sent when the number of messages in a folder
-has changed (ie. some messages have been added or removed);
-\item {\bf message count change}: sent when one or more message(s) have
+\item {\bf message change}: sent when one or more message(s) have
 changed (eg. flags or deleted status);
+\item {\bf message count change}: sent when the number of messages in a folder
+has changed (ie. some messages have been added or removed);
 \item {\bf folder change}: sent when a folder has been created, renamed or
 deleted.
 \end{itemize}
@@ -911,7 +1114,7 @@ class timeoutHandler : public object {
      *
      * @return true if the timeout delay is elapsed
      */
-   virtual const bool isTimeOut() = 0;
+   virtual bool isTimeOut() = 0;
 
    /** Called to reset the timeout counter.
      */
@@ -923,7 +1126,7 @@ class timeoutHandler : public object {
      * @return true to continue (and reset the timeout)
      * or false to cancel the current operation
      */
-   virtual const bool handleTimeOut() = 0;
+   virtual bool handleTimeOut() = 0;
 };
 \end{lstlisting}
 
@@ -954,7 +1157,7 @@ public:
       m_startTime = time(NULL);
    }
 
-   const bool isTimeOut() {
+   bool isTimeOut() {
 
       return time(NULL) >= m_startTime + 30;  // 30 seconds timeout
    }
@@ -964,9 +1167,9 @@ public:
       m_startTime = time(NULL);
    }
 
-   const bool handleTimeOut() {
+   bool handleTimeOut() {
 
-      std::cout << "Operation timed out." << std::endl;
+      std::cout << "Operation timed out." << std::endl
                 << "Press [Y] to continue, or [N] to "
                 << "cancel the operation." << std::endl;
 
@@ -992,7 +1195,7 @@ class myTimeoutHandlerFactory : public vmime::net::timeoutHandlerFactory {
 
 public:
 
-   ref <timeoutHandler> create() {
+   vmime::shared_ptr <vmime::net::timeoutHandler> create() {
 
       return vmime::make_shared <myTimeoutHandler>();
    }
@@ -1123,26 +1326,47 @@ The default certificate verifier maintains a list of root (CAs) and user
 certificates that are trusted. By default, the list is empty. So, you have
 to initialize it before using the verifier.
 
-The algorithm\footnote{See
+The verification\footnote{See
 \url{http://wikipedia.org/wiki/Certification\_path\_validation\_algorithm}}
-used is quite simple:
+is done as follows:
 
 \begin{enumerate}
-\item for every certificate in the chain, verify that the certificate has been
-issued by the next certificate in the chain;
-\item for every certificate in the chain, verify that the certificate is valid
-at the current time;
-\item ensure that the first certificate's subject name matches the hostname
-of the server;
-\item decide whether the subject's certificate can be trusted:
-	\begin{itemize}
-	\item first, verify that the the last certificate in the chain was
-	issued by a third-party that we trust (root CAs);
-	\item if the issuer certificate cannot be verified against root CAs,
-	compare the subject's certificate against the trusted certificates
-	(the certificates the user has decided to trust).
-	\end{itemize}
+\item if the server certificate (the first certificate of the chain) is one of
+the trusted certificates (the certificates the user has decided to trust), it
+only has to be valid at the current time;
+\item otherwise, the TLS library (GNU TLS or OpenSSL) builds a certification
+path from the server certificate to one of the root CAs, with the other
+certificates of the chain, and validates it as specified in RFC
+5280\footnote{See \url{https://www.rfc-editor.org/rfc/rfc5280}}: each
+certificate must have been signed by its issuer, which must be a CA allowed to
+sign certificates, the path length and name constraints must be respected, and
+every certificate must be valid at the current time. If the server certificate
+has an extended key usage extension, it must allow TLS server authentication;
+\item finally, the subject name of the server certificate must match the host
+name of the server.
 \end{enumerate}
+
+The certificates of the chain may be in any order, and extraneous certificates
+are ignored: for example, servers may send a root certificate cross-signed by
+an older root which is not trusted any more. The revocation status of the
+certificates is not checked.
+
+If the verification fails, a subclass of {\vcode certificateException} is
+thrown:
+
+\begin{itemize}
+\item {\vcode certificateExpiredException} or
+{\vcode certificateNotYetValidException};
+\item {\vcode certificateIssuerVerificationException}, for example for an
+invalid signature;
+\item {\vcode certificateNotTrustedException}, for example if no path to a root
+CA can be built;
+\item {\vcode serverIdentityException}, if the host name does not match.
+\end{itemize}
+
+The certificate on which the problem occurred is returned by
+{\vcode getCertificate()}, and the message of the exception gives the precise
+reason, as reported by the TLS library.
 
 First, we need some code to load existing X.509 certificates:
 
@@ -1200,6 +1424,10 @@ write your own verifier. Your verifier should inherit from the
 method {\vcode verify()}. Then, if the specified certificate chain is trusted,
 simply return from the function, or else throw a
 {\vcode certificateException}.
+
+To let the TLS library validate the certification path, your verifier can
+call the static function {\vcode X509Certificate::verifyChain()}, or use a
+default certificate verifier.
 
 The following example shows how to implement an interactive certificate
 verifier which relies on the user's decision, and nothing else (you SHOULD NOT
@@ -1349,7 +1577,7 @@ public:
    // Called by VMime to trace what is received from the socket
    void traceReceive(const vmime::string& line) {
 
-      std::cout << "[" < < m_proto << ":" << m_connectionId
+      std::cout << "[" << m_proto << ":" << m_connectionId
                 << "] S: " << line << std::endl;
    }
 

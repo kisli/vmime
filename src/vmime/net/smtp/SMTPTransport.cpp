@@ -40,6 +40,7 @@
 #include "vmime/message.hpp"
 
 #include "vmime/utility/filteredStream.hpp"
+#include "vmime/utility/idna.hpp"
 #include "vmime/utility/stringUtils.hpp"
 #include "vmime/utility/outputStreamSocketAdapter.hpp"
 #include "vmime/utility/streamUtils.hpp"
@@ -51,6 +52,229 @@
 namespace vmime {
 namespace net {
 namespace smtp {
+
+
+namespace {
+
+	/** An output stream which tells the type of the data written to it,
+	  * without writing it anywhere.
+	  *
+	  * The data is 8-bit if it contains octets greater than 127, and binary
+	  * if it contains NUL, or lines longer than 998 octets, which are not
+	  * allowed in 7-bit and 8-bit data (RFC 2045, sections 2.7 and 2.8).
+	  * CR and LF alone are counted as line endings, as they are converted
+	  * to CRLF in 7-bit and 8-bit data.
+	  */
+	class dataScanner : public utility::outputStream {
+
+	public:
+
+		dataScanner()
+			: m_lineLength(0),
+			  m_8bit(false),
+			  m_binary(false) {
+
+		}
+
+		/** Return whether the data written so far contains 8-bit data.
+		  *
+		  * @return true if an octet greater than 127 has been written
+		  */
+		bool has8bitData() const {
+
+			return m_8bit;
+		}
+
+		/** Return whether the data written so far contains binary data.
+		  *
+		  * @return true if a NUL, or a line longer than 998 octets, has
+		  * been written
+		  */
+		bool hasBinaryData() const {
+
+			return m_binary;
+		}
+
+		void flush() {
+
+		}
+
+	protected:
+
+		void writeImpl(const byte_t* const data, const size_t count) {
+
+			for (size_t i = 0 ; i < count ; ++i) {
+
+				const byte_t c = data[i];
+
+				if (c == '\r' || c == '\n') {
+
+					m_lineLength = 0;
+					continue;
+				}
+
+				++m_lineLength;
+
+				if (c == 0 || m_lineLength > 998) {
+					m_binary = true;
+				} else if (c >= 0x80) {
+					m_8bit = true;
+				}
+			}
+		}
+
+	private:
+
+		size_t m_lineLength;
+		bool m_8bit;
+		bool m_binary;
+	};
+
+
+	/** A filtered output stream which only lets through the message data
+	  * allowed by the type declared in the MAIL command: 8-bit data must be
+	  * declared with BODY=8BITMIME (RFC 6152, section 3), and binary data
+	  * with BODY=BINARYMIME (RFC 3030, section 3). See dataScanner for what
+	  * 8-bit and binary data are.
+	  *
+	  * The data is checked before it is written: if a block of data contains
+	  * data which has not been declared, an exception is thrown, and nothing
+	  * of this block is written to the next stream, so that the transfer can
+	  * be cancelled before any undeclared data is sent (with BDAT).
+	  *
+	  * The exception tells whether the message can be sent again, declared
+	  * with the right type: if the server does not support the extension
+	  * needed, the message cannot be sent at all.
+	  */
+	class dataCheckingOutputStream : public utility::outputStream {
+
+	public:
+
+		/** Construct a new filter for the specified output stream.
+		  *
+		  * @param os stream into which write the checked data
+		  * @param bodyType type with which the message data has been
+		  * declared in the MAIL command
+		  * @param has8bitMIME true if the server supports 8BITMIME
+		  * @param hasBinaryMIME true if BINARYMIME can be used (the server
+		  * supports it, and CHUNKING can be used)
+		  */
+		dataCheckingOutputStream(
+			utility::outputStream& os,
+			const SMTPCommand::BodyType bodyType,
+			const bool has8bitMIME,
+			const bool hasBinaryMIME
+		)
+			: m_os(os),
+			  m_bodyType(bodyType),
+			  m_has8bitMIME(has8bitMIME),
+			  m_hasBinaryMIME(hasBinaryMIME) {
+
+		}
+
+		void flush() {
+
+			m_os.flush();
+		}
+
+	protected:
+
+		/** Check a block of data, then write it to the next stream.
+		  *
+		  * @throw SMTPUndeclaredBinaryDataException if the data contains
+		  * binary data, which has not been declared, but can be sent
+		  * @throw SMTPBINARYMIMEExtensionNotSupportedException if the data
+		  * contains binary data, which cannot be sent
+		  * @throw SMTPUndeclared8bitDataException if the data contains 8-bit
+		  * data, which has not been declared, but can be sent
+		  * @throw SMTP8BITMIMEExtensionNotSupportedException if the data
+		  * contains 8-bit data, which cannot be sent
+		  */
+		void writeImpl(const byte_t* const data, const size_t count) {
+
+			m_scanner.write(data, count);
+
+			// The message can be sent again with the right type, if the
+			// server supports it (binary data includes 8-bit data)
+			if (m_scanner.hasBinaryData() && m_bodyType != SMTPCommand::BODY_BINARYMIME) {
+
+				if (m_hasBinaryMIME) {
+					throw SMTPUndeclaredBinaryDataException();
+				} else {
+					throw SMTPBINARYMIMEExtensionNotSupportedException();
+				}
+
+			} else if (m_scanner.has8bitData() && m_bodyType == SMTPCommand::BODY_7BIT) {
+
+				if (m_has8bitMIME) {
+					throw SMTPUndeclared8bitDataException();
+				} else {
+					throw SMTP8BITMIMEExtensionNotSupportedException();
+				}
+			}
+
+			m_os.write(data, count);
+		}
+
+	private:
+
+		utility::outputStream& m_os;
+		const SMTPCommand::BodyType m_bodyType;
+		const bool m_has8bitMIME;
+		const bool m_hasBinaryMIME;
+
+		dataScanner m_scanner;
+	};
+
+
+	// Get the bodies of the parts which have no sub-parts, in the order in
+	// which they are generated
+	void getLeafBodies(const shared_ptr <bodyPart>& part, std::vector <shared_ptr <body> >& bodies) {
+
+		const shared_ptr <body> bdy = part->getBody();
+
+		if (bdy->getPartCount() == 0) {
+
+			bodies.push_back(bdy);
+
+		} else {
+
+			for (size_t i = 0 ; i < bdy->getPartCount() ; ++i) {
+				getLeafBodies(bdy->getPartAt(i), bodies);
+			}
+		}
+	}
+
+
+	// Tell whether the body of a part declared as 7bit or 8bit contains 8-bit
+	// or binary data (only if its contents can be read again: otherwise, its
+	// data is checked while it is sent)
+	void scanData(const body& bdy, bool& has8bitData, bool& hasBinaryData) {
+
+		const encoding enc = bdy.getEncoding();
+
+		has8bitData = (enc == encoding(encodingTypes::EIGHT_BIT));
+		hasBinaryData = false;
+
+		if (enc != encoding(encodingTypes::SEVEN_BIT) && enc != encoding(encodingTypes::EIGHT_BIT)) {
+			return;
+		}
+
+		const shared_ptr <const contentHandler> contents = bdy.getContents();
+
+		if (!contents->isBuffered()) {
+			return;
+		}
+
+		// As generated: the decoded contents, copied as is
+		dataScanner scanner;
+		contents->extract(scanner);
+
+		has8bitData = has8bitData || scanner.has8bitData();
+		hasBinaryData = scanner.hasBinaryData();
+	}
+
+}
 
 
 SMTPTransport::SMTPTransport(
@@ -80,7 +304,7 @@ SMTPTransport::~SMTPTransport() {
 }
 
 
-const string SMTPTransport::getProtocolName() const {
+string SMTPTransport::getProtocolName() const {
 
 	return "smtp";
 }
@@ -178,15 +402,29 @@ void SMTPTransport::noop() {
 // static
 bool SMTPTransport::mailboxNeedsUTF8(const mailbox& mb) {
 
-	if (!utility::stringUtils::is7bit(mb.getEmail().getLocalName().getBuffer()) ||
-	    !utility::stringUtils::is7bit(mb.getEmail().getDomainName().getBuffer())) {
+	// A non-ASCII local part needs SMTPUTF8, but the domain part can be
+	// written as IDNA A-labels, which are not "internationalized" (RFC 6531,
+	// section 3.2), unless it is not a valid internationalized domain name
+	// or IDNA is not supported. The display name is written as RFC 2047
+	// encoded-words.
+	const emailAddress& email = mb.getEmail();
+	string asciiDomain;
 
-		return true;
+	return !utility::stringUtils::is7bit(email.getLocalName().getBuffer()) ||
+	       !utility::idna::toASCII(email.getDomainName().getConvertedText(vmime::charsets::UTF_8), asciiDomain);
+}
+
+
+// static
+bool SMTPTransport::componentNeedsUTF8(component& comp) {
+
+	if (const mailbox* mb = dynamic_cast <const mailbox*>(&comp)) {
+		return mailboxNeedsUTF8(*mb);
 	}
 
-	for (size_t i = 0, n = mb.getName().getWordCount() ; i != n ; ++i) {
+	for (const auto& child : comp.getChildComponents()) {
 
-		if (!utility::stringUtils::is7bit(mb.getName().getWordAt(i)->getBuffer())) {
+		if (componentNeedsUTF8(*child)) {
 			return true;
 		}
 	}
@@ -195,10 +433,234 @@ bool SMTPTransport::mailboxNeedsUTF8(const mailbox& mb) {
 }
 
 
+bool SMTPTransport::needSMTPUTF8(
+	const mailbox& expeditor,
+	const mailboxList& recipients,
+	const mailbox& sender,
+	const shared_ptr <vmime::message>& msg,
+	const sendOptions& options
+) const {
+
+	auto opts = dynamic_cast <const SMTPSendOptions*>(&options);
+
+	// The caller may tell that the message has UTF-8 header fields, which
+	// VMime cannot know when it sends raw message data
+	bool need = (opts && opts->isInternationalizedMessage()) ||
+		mailboxNeedsUTF8(sender.isEmpty() ? expeditor : sender);
+
+	for (size_t i = 0 ; !need && i < recipients.getMailboxCount() ; ++i) {
+		need = mailboxNeedsUTF8(*recipients.getMailboxAt(i));
+	}
+
+	// Addresses in the header fields of the message, at any level within
+	// its MIME structure (RFC 6531, sections 3.2 and 3.6)
+	if (!need && msg) {
+		need = componentNeedsUTF8(*msg);
+	}
+
+	// An internationalized message must not be sent to a server which
+	// does not support SMTPUTF8 (RFC 6531, section 3.5). A server which
+	// supports it must also announce 8BITMIME (RFC 6531, section 3.1),
+	// without which 8-bit data must not be sent (RFC 6152, section 3)
+	if (need && (!m_connection->hasExtension("SMTPUTF8") ||
+	             !m_connection->hasExtension("8BITMIME"))) {
+
+		throw SMTPUTF8ExtensionNotSupportedException();
+	}
+
+	return need;
+}
+
+
+// static
+bool SMTPTransport::componentHas8bitBody(component& comp) {
+
+	if (const body* bdy = dynamic_cast <const body*>(&comp)) {
+
+		if (bdy->getPartCount() == 0 && bdy->getEncoding() == encoding(encodingTypes::EIGHT_BIT)) {
+			return true;
+		}
+	}
+
+	for (const auto& child : comp.getChildComponents()) {
+
+		if (componentHas8bitBody(*child)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+
+SMTPCommand::BodyType SMTPTransport::getBodyType(
+	const bool utf8,
+	const bool has8bitData,
+	const bool hasBinaryData,
+	const sendOptions& options
+) {
+
+	auto opts = dynamic_cast <const SMTPSendOptions*>(&options);
+
+	// Binary data must not be sent to a server which does not support
+	// BINARYMIME, which can only be used with CHUNKING (RFC 3030, section 3)
+	if (hasBinaryData || (opts && opts->isBinaryMessage())) {
+
+		if (!canUseBinaryMIME()) {
+			throw SMTPBINARYMIMEExtensionNotSupportedException();
+		}
+
+		return SMTPCommand::BODY_BINARYMIME;
+	}
+
+	// UTF-8 header fields are 8-bit data, and a server which supports
+	// SMTPUTF8 also supports 8BITMIME (see needSMTPUTF8())
+	if (utf8) {
+		return SMTPCommand::BODY_8BITMIME;
+	}
+
+	// 8-bit data must not be sent to a server which does not support
+	// 8BITMIME (RFC 6152, section 3)
+	if (has8bitData || (opts && opts->is8bitMessage())) {
+
+		if (!m_connection->hasExtension("8BITMIME")) {
+			throw SMTP8BITMIMEExtensionNotSupportedException();
+		}
+
+		return SMTPCommand::BODY_8BITMIME;
+	}
+
+	return SMTPCommand::BODY_7BIT;
+}
+
+
+shared_ptr <vmime::message> SMTPTransport::prepareMessage(
+	const shared_ptr <vmime::message>& msg,
+	const sendOptions& options,
+	bool& hasBinaryData
+) {
+
+	auto opts = dynamic_cast <const SMTPSendOptions*>(&options);
+
+	hasBinaryData = false;
+
+	// The message is declared as binary: it is sent as is
+	if (opts && opts->isBinaryMessage()) {
+		return msg;
+	}
+
+	const bool convert = !opts || opts->getConvertParts();
+	const bool binaryMIME = canUseBinaryMIME();
+	const bool eightBitMIME = m_connection->hasExtension("8BITMIME");
+
+	std::vector <shared_ptr <body> > bodies;
+	getLeafBodies(msg, bodies);
+
+	// New encoding of the parts which must be converted
+	std::vector <string> encodings(bodies.size());
+	bool converted = false;
+
+	for (size_t i = 0 ; i < bodies.size() ; ++i) {
+
+		const body& bdy = *bodies[i];
+		const string type = bdy.getContentType().getType();
+
+		// A message or a multipart cannot be encoded (RFC 2046, section 5.2.1,
+		// and RFC 2045, section 6.4)
+		const bool encodable = (type != mediaTypes::MESSAGE && type != mediaTypes::MULTIPART);
+
+		bool has8bitData = false, hasUndeclaredBinaryData = false;
+		scanData(bdy, has8bitData, hasUndeclaredBinaryData);
+
+		if (bdy.getEncoding() == encoding(encodingTypes::BINARY)) {
+
+			// Binary data is sent as is with BINARYMIME, or otherwise
+			// encoded in Base64, which keeps it as is (RFC 3030, section 3)
+			if (binaryMIME) {
+
+				hasBinaryData = true;
+
+			} else if (convert && encodable) {
+
+				encodings[i] = encodingTypes::BASE64;
+				converted = true;
+
+			} else {
+
+				throw SMTPBINARYMIMEExtensionNotSupportedException();
+			}
+
+		} else if (hasUndeclaredBinaryData) {
+
+			// Data declared as 7bit or 8bit, which is not (eg. NUL, or long
+			// lines): its CR and LF are line endings, so text is encoded in
+			// Quoted-Printable; a message is declared as binary
+			if (!convert) {
+
+				throw SMTPUndeclaredBinaryDataException();
+
+			} else if (encodable) {
+
+				encodings[i] = (type == mediaTypes::TEXT)
+					? encodingTypes::QUOTED_PRINTABLE : encodingTypes::BASE64;
+
+				converted = true;
+
+			} else if (binaryMIME) {
+
+				encodings[i] = encodingTypes::BINARY;
+				converted = true;
+				hasBinaryData = true;
+
+			} else {
+
+				throw SMTPBINARYMIMEExtensionNotSupportedException();
+			}
+
+		} else if (has8bitData && !eightBitMIME) {
+
+			// 8-bit data must not be sent to a server which does not support
+			// 8BITMIME, but it can be converted to 7-bit data (RFC 6152,
+			// section 3)
+			if (!convert || !encodable) {
+				throw SMTP8BITMIMEExtensionNotSupportedException();
+			}
+
+			encodings[i] = (type == mediaTypes::TEXT)
+				? encodingTypes::QUOTED_PRINTABLE : encodingTypes::BASE64;
+
+			converted = true;
+		}
+	}
+
+	if (!converted) {
+		return msg;
+	}
+
+	// Convert a copy of the message, which shares the data of its parts
+	shared_ptr <vmime::message> copy = make_shared <vmime::message>();
+	copy->copyFrom(*msg);
+
+	std::vector <shared_ptr <body> > copyBodies;
+	getLeafBodies(copy, copyBodies);
+
+	for (size_t i = 0 ; i < copyBodies.size() ; ++i) {
+
+		if (!encodings[i].empty()) {
+			copyBodies[i]->setEncoding(encoding(encodings[i]));
+		}
+	}
+
+	return copy;
+}
+
+
 void SMTPTransport::sendEnvelope(
 	const mailbox& expeditor,
 	const mailboxList& recipients,
 	const mailbox& sender,
+	const bool utf8,
+	const SMTPCommand::BodyType bodyType,
 	bool sendDATACommand,
 	const size_t size,
 	const sendOptions& options
@@ -232,22 +694,6 @@ void SMTPTransport::sendEnvelope(
 		commands->addCommand(SMTPCommand::RSET());
 	}
 
-	// Check whether we need SMTPUTF8
-	const bool hasSMTPUTF8 = m_connection->hasExtension("SMTPUTF8");
-	bool needSMTPUTF8 = false;
-
-	if (!sender.isEmpty()) {
-		needSMTPUTF8 = needSMTPUTF8 || mailboxNeedsUTF8(sender);
-	} else {
-		needSMTPUTF8 = needSMTPUTF8 || mailboxNeedsUTF8(expeditor);
-	}
-
-	for (size_t i = 0 ; i < recipients.getMailboxCount() ; ++i) {
-
-		const mailbox& mbox = *recipients.getMailboxAt(i);
-		needSMTPUTF8 = needSMTPUTF8 || mailboxNeedsUTF8(mbox);
-	}
-
 	// Emit the "MAIL" command
 	const bool hasSize = m_connection->hasExtension("SIZE");
 
@@ -255,7 +701,7 @@ void SMTPTransport::sendEnvelope(
 
 		commands->addCommand(
 			SMTPCommand::MAIL(
-				sender, hasSMTPUTF8 && needSMTPUTF8, hasSize ? size : 0,
+				sender, utf8, bodyType, hasSize ? size : 0,
 				opts ? opts->getDSNAttributes() : nullptr
 			)
 		);
@@ -264,7 +710,7 @@ void SMTPTransport::sendEnvelope(
 
 		commands->addCommand(
 			SMTPCommand::MAIL(
-				expeditor, hasSMTPUTF8 && needSMTPUTF8, hasSize ? size : 0,
+				expeditor, utf8, bodyType, hasSize ? size : 0,
 				opts ? opts->getDSNAttributes() : nullptr
 			)
 		);
@@ -279,7 +725,7 @@ void SMTPTransport::sendEnvelope(
 		const mailbox& mbox = *recipients.getMailboxAt(i);
 		commands->addCommand(
 			SMTPCommand::RCPT(
-				mbox, hasSMTPUTF8 && needSMTPUTF8,
+				mbox, utf8,
 				opts ? opts->getDSNAttributes() : nullptr
 			)
 		);
@@ -314,36 +760,7 @@ void SMTPTransport::sendEnvelope(
 	m_connection->sendRequest(commands);
 
 	if ((resp = m_connection->readResponse())->getCode() != 250) {
-		auto code = resp->getCode();
-
-		// SIZE extension: insufficient system storage
-		if (code == 452) {
-
-			throw SMTPMessageSizeExceedsCurLimitsException(
-				SMTPCommandError(
-					commands->getLastCommandSent()->getText(), resp->getText(),
-					code, resp->getEnhancedCode()
-				)
-			);
-
-		// SIZE extension: message size exceeds fixed maximum message size
-		} else if (code == 552) {
-
-			throw SMTPMessageSizeExceedsMaxLimitsException(
-				SMTPCommandError(
-					commands->getLastCommandSent()->getText(), resp->getText(),
-					code, resp->getEnhancedCode()
-				 )
-			);
-
-		// Other error
-		} else {
-
-			throw SMTPCommandError(
-				commands->getLastCommandSent()->getText(), resp->getText(),
-				code, resp->getEnhancedCode()
-			);
-		}
+		throwEnvelopeError(commands, resp, sendDATACommand, /* recipientAccepted */ false);
 	}
 
 	// Read responses for "RCPT TO" commands
@@ -355,35 +772,7 @@ void SMTPTransport::sendEnvelope(
 		auto code = resp->getCode();
 
 		if (code != 250 && code != 251) {
-
-			// SIZE extension: insufficient system storage
-			if (code == 452) {
-
-				throw SMTPMessageSizeExceedsCurLimitsException(
-					SMTPCommandError(
-						commands->getLastCommandSent()->getText(), resp->getText(),
-						code, resp->getEnhancedCode()
-					)
-				);
-
-			// SIZE extension: message size exceeds fixed maximum message size
-			} else if (code == 552) {
-
-				throw SMTPMessageSizeExceedsMaxLimitsException(
-					SMTPCommandError(
-						commands->getLastCommandSent()->getText(), resp->getText(),
-						code, resp->getEnhancedCode()
-					)
-				);
-
-			// Other error
-			} else {
-
-				throw SMTPCommandError(
-					commands->getLastCommandSent()->getText(), resp->getText(),
-					code, resp->getEnhancedCode()
-				);
-			}
+			throwEnvelopeError(commands, resp, sendDATACommand, /* recipientAccepted */ i != 0);
 		}
 	}
 
@@ -405,6 +794,83 @@ void SMTPTransport::sendEnvelope(
 }
 
 
+void SMTPTransport::throwEnvelopeError(
+	const shared_ptr <SMTPCommandSet>& commands,
+	const shared_ptr <SMTPResponse>& resp,
+	const bool sendDATACommand,
+	bool recipientAccepted
+) {
+
+	const SMTPCommandError error(
+		commands->getLastCommandSent()->getText(), resp->getText(),
+		resp->getCode(), resp->getEnhancedCode()
+	);
+
+	// With pipelining, the next commands have already been sent: all their
+	// responses must be checked (RFC 2920, section 3.1), otherwise they would
+	// be taken for the responses to the commands of the next message
+	try {
+
+		while (commands->hasPendingResponses()) {
+
+			// Nothing is sent: this only advances to the next command
+			m_connection->sendRequest(commands);
+
+			const int code = m_connection->readResponse()->getCode();
+
+			// Response to a "RCPT TO" command
+			if (!sendDATACommand || commands->hasPendingResponses()) {
+
+				if (code == 250 || code == 251) {
+					recipientAccepted = true;
+				}
+
+			// Response to the "DATA" command, which may be accepted even if the
+			// envelope has been rejected: the server then waits for the data
+			} else if (code == 354) {
+
+				if (recipientAccepted) {
+
+					// The message must not be delivered to the recipients which
+					// have been accepted: abort the transaction by closing the
+					// connection, without sending the end-of-data delimiter
+					m_connection->closeConnection();
+
+				} else {
+
+					// No message can be delivered: end the transaction with a
+					// single dot (RFC 2920, section 3.1), so that the connection
+					// remains usable
+					m_connection->sendRequest(SMTPCommand::createCommand("."));
+					m_connection->readResponse();
+				}
+			}
+		}
+
+	} catch (exception&) {
+
+		// The connection has been closed (eg. the server closed it after
+		// rejecting the command): the error is reported anyway
+	}
+
+	// SIZE extension: insufficient system storage
+	if (error.statusCode() == 452) {
+
+		throw SMTPMessageSizeExceedsCurLimitsException(error);
+
+	// SIZE extension: message size exceeds fixed maximum message size
+	} else if (error.statusCode() == 552) {
+
+		throw SMTPMessageSizeExceedsMaxLimitsException(error);
+
+	// Other error
+	} else {
+
+		throw error;
+	}
+}
+
+
 void SMTPTransport::send(
 	const mailbox& expeditor,
 	const mailboxList& recipients,
@@ -419,14 +885,52 @@ void SMTPTransport::send(
 		throw exceptions::not_connected();
 	}
 
-	// Send message envelope
-	sendEnvelope(expeditor, recipients, sender, /* sendDATACommand */ true, size, options);
+	// The message data is not parsed: only the envelope and the options
+	// tell whether SMTPUTF8 is needed
+	const bool utf8 = needSMTPUTF8(expeditor, recipients, sender, nullptr, options);
+
+	// Likewise, only the options tell whether the message is 8-bit or
+	// binary; otherwise, the data is checked while it is sent
+	const SMTPCommand::BodyType bodyType =
+		getBodyType(utf8, /* has8bitData */ false, /* hasBinaryData */ false, options);
+
+	// Send the data by chunks if possible: unlike with DATA, the transfer
+	// can then be cancelled without closing the connection
+	if (canUseChunking()) {
+
+		sendEnvelope(expeditor, recipients, sender, utf8, bodyType, /* sendDATACommand */ false, size, options);
+
+		// Binary data is sent as is (RFC 3030, section 3)
+		sendChunks(
+			[&is, size](utility::outputStream& os) {
+				utility::bufferedStreamCopy(is, os, size, NULL);
+			},
+			size, progress, bodyType,
+			/* canonicalize */ bodyType != SMTPCommand::BODY_BINARYMIME
+		);
+
+	} else {
+
+		sendEnvelope(expeditor, recipients, sender, utf8, bodyType, /* sendDATACommand */ true, size, options);
+
+		sendData(is, size, progress, bodyType, /* canonicalize */ true);
+	}
+}
+
+
+void SMTPTransport::sendData(
+	utility::inputStream& is,
+	const size_t size,
+	utility::progressListener* progress,
+	const SMTPCommand::BodyType bodyType,
+	const bool canonicalize
+) {
 
 	// If an error occurs while sending the message data (network error, but
-	// also eg. error while reading the input stream), the server still expects
-	// the end of the data, so the connection is not usable anymore: close it,
-	// without sending the end-of-data delimiter (the incomplete message must
-	// not be delivered)
+	// also eg. error while reading the input stream, or undeclared 8-bit or
+	// binary data), the server still expects the end of the data, so the
+	// connection is not usable anymore: close it, without sending the
+	// end-of-data delimiter (the incomplete message must not be delivered)
 	try {
 
 		// Send the message data
@@ -434,12 +938,25 @@ void SMTPTransport::send(
 		utility::outputStreamSocketAdapter sos(*m_connection->getSocket());
 		utility::dotFilteredOutputStream fos(sos);
 
-		utility::bufferedStreamCopy(is, fos, size, progress);
+		// Lines must end with CRLF (RFC 5321, section 2.3.8)
+		utility::LFToCRLFFilteredOutputStream crlfStream(fos);
+
+		utility::outputStream& dataStream =
+			canonicalize ? static_cast <utility::outputStream&>(crlfStream) : fos;
+
+		dataCheckingOutputStream checkingStream(
+			dataStream, bodyType, m_connection->hasExtension("8BITMIME"), canUseBinaryMIME()
+		);
+
+		utility::bufferedStreamCopy(is, checkingStream, size, progress);
 
 		fos.flush();
 
-		// Send end-of-data delimiter
-		m_connection->getSocket()->send("\r\n.\r\n");
+		// Send end-of-data delimiter: its first CRLF is the one which ends
+		// the last line of the data, or the DATA command if there is no data,
+		// so an extra CRLF must not be added, unless the data does not end
+		// with CRLF (RFC 5321, section 4.1.1.4)
+		m_connection->getSocket()->send(fos.isAtLineStart() ? ".\r\n" : "\r\n.\r\n");
 
 	} catch (...) {
 
@@ -474,34 +991,94 @@ void SMTPTransport::send(
 		throw exceptions::not_connected();
 	}
 
-	// Generate the message with Internationalized Email support,
-	// if this is supported by the SMTP server
+	// Convert the parts which contain binary data, if they cannot be sent
+	// as is (in a copy of the message)
+	bool hasBinaryData = false;
+	const shared_ptr <vmime::message> msgToSend = prepareMessage(msg, options, hasBinaryData);
+
+	// Generate the message with Internationalized Email support (RFC 6532)
+	// only if it is sent with SMTPUTF8, which is required for UTF-8 header
+	// fields (RFC 6531, section 3.4); otherwise, non-ASCII text is encoded
+	const bool utf8 = needSMTPUTF8(expeditor, recipients, sender, msgToSend, options);
+
 	generationContext ctx(generationContext::getDefaultContext());
-	ctx.setInternationalizedEmailSupport(m_connection->hasExtension("SMTPUTF8"));
+	ctx.setInternationalizedEmailSupport(utf8);
 
 	// If CHUNKING is not supported, generate the message to a temporary
-	// buffer then use the send() method which takes an inputStream
-	if (!m_connection->hasExtension("CHUNKING") ||
-	    !getInfos().getPropertyValue <bool>(getSession(),
-			dynamic_cast <const SMTPServiceInfos&>(getInfos()).getProperties().PROPERTY_OPTIONS_CHUNKING)) {
+	// buffer then send it after the DATA command
+	if (!canUseChunking()) {
 
 		utility::details::classicOStringStream oss;
 		utility::outputStreamAdapter ossAdapter(oss);
 
-		msg->generate(ctx, ossAdapter);
+		msgToSend->generate(ctx, ossAdapter);
 
 		const string& str(oss.str());
 
+		// The whole message is known: it is declared as 8-bit only if it
+		// actually contains 8-bit data (binary data, which cannot be sent
+		// without CHUNKING, has been converted if possible)
+		dataScanner scanner;
+		scanner.write(str.data(), str.length());
+
+		const SMTPCommand::BodyType bodyType =
+			getBodyType(utf8, scanner.has8bitData(), scanner.hasBinaryData(), options);
+
 		utility::inputStreamStringAdapter isAdapter(str);
 
-		send(expeditor, recipients, isAdapter, str.length(), progress, sender, options);
+		sendEnvelope(expeditor, recipients, sender, utf8, bodyType, /* sendDATACommand */ true, str.length(), options);
+
+		// The generated message already has canonical line endings
+		sendData(isAdapter, str.length(), progress, bodyType, /* canonicalize */ false);
 		return;
 	}
 
-	// Send message envelope
-	const size_t msgSize = msg->getGeneratedSize(ctx);
+	// The message is generated while it is sent: it is declared as 8-bit
+	// or binary if one of its parts is declared as such; otherwise, the
+	// data is checked while it is sent
+	const SMTPCommand::BodyType bodyType =
+		getBodyType(utf8, componentHas8bitBody(*msgToSend), hasBinaryData, options);
 
-	sendEnvelope(expeditor, recipients, sender, /* sendDATACommand */ false, msgSize, options);
+	// Send message envelope
+	const size_t msgSize = msgToSend->getGeneratedSize(ctx);
+
+	sendEnvelope(expeditor, recipients, sender, utf8, bodyType, /* sendDATACommand */ false, msgSize, options);
+
+	// The generated message already has canonical line endings, and
+	// binary data must not be altered
+	sendChunks(
+		[&msgToSend, &ctx](utility::outputStream& os) {
+			msgToSend->generate(ctx, os);
+		},
+		msgSize, progress, bodyType, /* canonicalize */ false
+	);
+}
+
+
+bool SMTPTransport::canUseChunking() {
+
+	return m_connection->hasExtension("CHUNKING") &&
+		getInfos().getPropertyValue <bool>(getSession(),
+			dynamic_cast <const SMTPServiceInfos&>(getInfos()).getProperties().PROPERTY_OPTIONS_CHUNKING);
+}
+
+
+bool SMTPTransport::canUseBinaryMIME() {
+
+	// BINARYMIME can only be used with CHUNKING (RFC 3030, section 3)
+	return m_connection->hasExtension("BINARYMIME") && canUseChunking();
+}
+
+
+void SMTPTransport::sendChunks(
+	const std::function <void (utility::outputStream&)>& writeData,
+	const size_t size,
+	utility::progressListener* progress,
+	const SMTPCommand::BodyType bodyType,
+	const bool canonicalize
+) {
+
+	SMTPChunkingOutputStreamAdapter chunkStream(m_connection, size, progress);
 
 	// If an error occurs while sending the message chunks (network error, but
 	// also eg. error while generating the message), the server still expects
@@ -510,12 +1087,43 @@ void SMTPTransport::send(
 	// delivered)
 	try {
 
-		// Send the message by chunks
-		SMTPChunkingOutputStreamAdapter chunkStream(m_connection, msgSize, progress);
+		// Lines must end with CRLF (RFC 5321, section 2.3.8)
+		utility::LFToCRLFFilteredOutputStream crlfStream(chunkStream);
 
-		msg->generate(ctx, chunkStream);
+		utility::outputStream& dataStream =
+			canonicalize ? static_cast <utility::outputStream&>(crlfStream) : chunkStream;
+
+		dataCheckingOutputStream checkingStream(
+			dataStream, bodyType, m_connection->hasExtension("8BITMIME"), canUseBinaryMIME()
+		);
+
+		// Send the message by chunks
+		writeData(checkingStream);
 
 		chunkStream.flush();
+
+	} catch (SMTPUndeclared8bitDataException&) {
+
+		// The chunk containing the undeclared data has not been sent: cancel
+		// the transfer, so that the connection remains usable
+		chunkStream.cancel();
+		m_needReset = false;  // already reset
+		throw;
+
+	} catch (SMTPUndeclaredBinaryDataException&) {
+
+		// Likewise
+		chunkStream.cancel();
+		m_needReset = false;  // already reset
+		throw;
+
+	} catch (SMTPExtensionNotSupportedException&) {
+
+		// Likewise, for data the server does not support (8BITMIME or
+		// BINARYMIME)
+		chunkStream.cancel();
+		m_needReset = false;  // already reset
+		throw;
 
 	} catch (...) {
 

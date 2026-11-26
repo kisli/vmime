@@ -203,25 +203,38 @@ void IMAPConnection::connect() {
 
 	if (!store->isIMAPS() && tls) {  // only if not IMAPS
 
-		try {
-
-			startTLS();
-
-		// Non-fatal error
-		} catch (exceptions::command_error&) {
+		// PREAUTH moves the connection directly to the authenticated state, in
+		// which STARTTLS is not permitted: if TLS is required, the connection
+		// must be closed (RFC 9051, section 7.1.4)
+		if (!needAuth) {
 
 			if (tlsRequired) {
-				m_state = STATE_NONE;
-				throw;
-			} else {
-				// TLS is not required, so don't bother
+				internalDisconnect();
+				throw exceptions::command_error("STARTTLS", "", "not permitted after PREAUTH");
 			}
 
-		// Fatal error
-		} catch (...) {
+		} else {
 
-			m_state = STATE_NONE;
-			throw;
+			try {
+
+				startTLS();
+
+			// Non-fatal error
+			} catch (exceptions::command_error&) {
+
+				if (tlsRequired) {
+					m_state = STATE_NONE;
+					throw;
+				} else {
+					// TLS is not required, so don't bother
+				}
+
+			// Fatal error
+			} catch (...) {
+
+				m_state = STATE_NONE;
+				throw;
+			}
 		}
 	}
 #endif // VMIME_HAVE_TLS_SUPPORT
@@ -576,6 +589,12 @@ void IMAPConnection::startTLS() {
 
 	try {
 
+		// The STARTTLS command can only be issued if the server advertises
+		// the STARTTLS capability (RFC 2595, section 3)
+		if (!hasCapability("STARTTLS")) {
+			throw exceptions::command_error("STARTTLS", "", "not supported by the server");
+		}
+
 		IMAPCommand::STARTTLS()->send(dynamicCast <IMAPConnection>(shared_from_this()));
 
 		scoped_ptr <IMAPParser::response> resp(readResponse());
@@ -632,7 +651,7 @@ void IMAPConnection::startTLS() {
 #endif // VMIME_HAVE_TLS_SUPPORT
 
 
-const std::vector <string> IMAPConnection::getCapabilities() {
+std::vector <string> IMAPConnection::getCapabilities() {
 
 	if (!m_capabilitiesFetched) {
 		fetchCapabilities();
@@ -779,7 +798,7 @@ void IMAPConnection::sendIdentification() {
 }
 
 
-const std::map <string, string> IMAPConnection::getServerIdentification() const {
+std::map <string, string> IMAPConnection::getServerIdentification() const {
 
 	return m_serverId;
 }

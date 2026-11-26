@@ -150,7 +150,7 @@ bool encoding::operator!=(const encoding& value) const {
 }
 
 
-const encoding encoding::decideImpl(
+encoding encoding::decideImpl(
 	const string::const_iterator begin,
 	const string::const_iterator end
 ) {
@@ -210,9 +210,10 @@ const encoding encoding::decideImpl(
 
 bool encoding::shouldReencode() const {
 
+	// UUEncode is not a MIME encoding (RFC 2045, section 6.1): data encoded
+	// with it is re-encoded with a MIME encoding
 	if (m_name == encodingTypes::BASE64 ||
-	    m_name == encodingTypes::QUOTED_PRINTABLE ||
-	    m_name == encodingTypes::UUENCODE) {
+	    m_name == encodingTypes::QUOTED_PRINTABLE) {
 
 		return false;
 	}
@@ -221,7 +222,7 @@ bool encoding::shouldReencode() const {
 }
 
 
-const encoding encoding::decide(
+encoding encoding::decide(
 	const shared_ptr <const contentHandler>& data,
 	const EncodingUsage usage
 ) {
@@ -256,7 +257,7 @@ const encoding encoding::decide(
 }
 
 
-const encoding encoding::decide(
+encoding encoding::decide(
 	const shared_ptr <const contentHandler>& data,
 	const charset& chset,
 	const EncodingUsage usage
@@ -320,7 +321,7 @@ void encoding::setUsage(const EncodingUsage usage) {
 }
 
 
-const std::vector <shared_ptr <component> > encoding::getChildComponents() {
+std::vector <shared_ptr <component> > encoding::getChildComponents() {
 
 	return std::vector <shared_ptr <component> >();
 }

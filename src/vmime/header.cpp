@@ -24,6 +24,8 @@
 #include "vmime/header.hpp"
 #include "vmime/parserHelpers.hpp"
 
+#include "vmime/utility/details/lineBreakCheckingOutputStream.hpp"
+
 #include <algorithm>
 #include <iterator>
 
@@ -142,7 +144,14 @@ void header::generateImpl(
 	for (std::vector <shared_ptr <headerField> >::const_iterator it = m_fields.begin() ;
 	     it != m_fields.end() ; ++it) {
 
-		(*it)->generate(ctx, os);
+		// A line break from a value which cannot be encoded, eg. a domain,
+		// a media type or a message-id, would end the field, and start
+		// another one, or the body: it is refused
+		utility::details::lineBreakCheckingOutputStream fieldStream(os);
+
+		(*it)->generate(ctx, fieldStream);
+		fieldStream.checkEnd();
+
 		os << CRLF;
 	}
 
@@ -386,19 +395,19 @@ bool header::isEmpty() const {
 }
 
 
-const shared_ptr <headerField> header::getFieldAt(const size_t pos) {
+shared_ptr <headerField> header::getFieldAt(const size_t pos) {
 
 	return m_fields[pos];
 }
 
 
-const shared_ptr <const headerField> header::getFieldAt(const size_t pos) const {
+shared_ptr <const headerField> header::getFieldAt(const size_t pos) const {
 
 	return m_fields[pos];
 }
 
 
-const std::vector <shared_ptr <const headerField> > header::getFieldList() const {
+std::vector <shared_ptr <const headerField> > header::getFieldList() const {
 
 	std::vector <shared_ptr <const headerField> > list;
 
@@ -414,13 +423,13 @@ const std::vector <shared_ptr <const headerField> > header::getFieldList() const
 }
 
 
-const std::vector <shared_ptr <headerField> > header::getFieldList() {
+std::vector <shared_ptr <headerField> > header::getFieldList() {
 
 	return m_fields;
 }
 
 
-const std::vector <shared_ptr <component> > header::getChildComponents() {
+std::vector <shared_ptr <component> > header::getChildComponents() {
 
 	std::vector <shared_ptr <component> > list;
 

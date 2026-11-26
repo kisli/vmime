@@ -26,11 +26,14 @@
 
 #include "vmime/text.hpp"
 #include "vmime/encoding.hpp"
+#include "vmime/wordEncoder.hpp"
 
 #include "vmime/utility/outputStreamAdapter.hpp"
 #include "vmime/utility/outputStreamStringAdapter.hpp"
 #include "vmime/utility/stringUtils.hpp"
 #include "vmime/utility/details/classicOStringStream.hpp"
+
+#include <algorithm>
 
 
 namespace vmime {
@@ -127,14 +130,7 @@ void parameter::parseImpl(
 
 	m_value->setBuffer(string(buffer.begin() + position, buffer.begin() + end));
 
-	const string& value = m_value->getBuffer();
-
-	if (ctx.getInternationalizedEmailSupport() &&
-	    utility::stringUtils::findFirstNonASCIIchar(value.begin(), value.end()) != string::npos) {
-		m_value->setCharset(charset(charsets::UTF_8));
-	} else {
-		m_value->setCharset(charset(charsets::US_ASCII));
-	}
+	m_value->setCharset(word::unencodedCharset(ctx, m_value->getBuffer()));
 
 	if (newPosition) {
 		*newPosition = end;
@@ -272,12 +268,17 @@ void parameter::parse(
 					// be mixed (eg. iso-8859-1 and iso-2022-jp), but very unlikely. Real
 					// fix is to have parameters store a vmime::text instead of a
 					// vmime::word in m_value. But that changes the interface.
+					// Likewise for the language of encoded words (RFC 2231, section 5).
 					for (size_t i = 0 ; i < t.getWordCount() ; ++i) {
 
-						if (t.getWordAt(i)->getCharset() != ch && ch == charsets::US_ASCII) {
+						const shared_ptr <const word> w = t.getWordAt(i);
 
-							ch = t.getWordAt(i)->getCharset();
-							break;
+						if (w->getCharset() != ch && ch == charsets::US_ASCII) {
+							ch = w->getCharset();
+						}
+
+						if (lang.empty()) {
+							lang = w->getLanguage();
 						}
 					}
 				}
@@ -288,6 +289,119 @@ void parameter::parse(
 	m_value->setBuffer(value.str());
 	m_value->setCharset(ch);
 	m_value->setLanguage(lang);
+}
+
+
+// Whether "c" cannot be written as is in a parameter value: control characters
+// other than tab are not allowed in a quoted-string (RFC 5322, section 3.2.4),
+// and CR or LF would end the header field
+static bool isControlOtherThanTab(const char_t c) {
+
+	return parserHelpers::isControl(c) && c != '\t';
+}
+
+
+// Flags to generate a parameter value as a word: RFC 2047 encoded
+// words only if they are needed, else folded at white-space
+static int getWordFlags(const generationContext& ctx, const word& value) {
+
+	const string& buffer = value.getBuffer();
+
+	// Quotes and backslashes are not escaped in an unencoded word, nor
+	// control characters
+	if (wordEncoder::isEncodingNeeded(ctx, buffer, value.getCharset(), value.getLanguage()) ||
+	    buffer.find_first_of("\"\\") != string::npos ||
+	    std::find_if(buffer.begin(), buffer.end(), isControlOtherThanTab) != buffer.end()) {
+
+		return text::FORCE_ENCODING;
+	}
+
+	return text::FORCE_NO_ENCODING;
+}
+
+
+// Generate "value" as a word which starts at "pos"
+static string generateWordValue(
+	const generationContext& ctx,
+	const word& value,
+	const int flags,
+	const size_t pos
+) {
+
+	// Leave room for a closing quote and a ';' after it
+	generationContext valueCtx(ctx);
+
+	if (ctx.getMaxLineLength() != lineLengthLimits::infinite && ctx.getMaxLineLength() > 2) {
+		valueCtx.setMaxLineLength(ctx.getMaxLineLength() - 2);
+	}
+
+	string buffer;
+	utility::outputStreamStringAdapter os(buffer);
+
+	value.generate(valueCtx, os, pos, NULL, flags, NULL);
+
+	return buffer;
+}
+
+
+// Position on the current line after writing "str" at "pos"
+static size_t positionAfter(const string& str, const size_t pos) {
+
+	const size_t lastLF = str.rfind('\n');
+
+	return (lastLF == string::npos) ? pos + str.length() : str.length() - lastLF - 1;
+}
+
+
+// Whether "c" is percent-encoded in an extended parameter value: only an
+// attribute-char may be written as is, that is a US-ASCII character other
+// than space, controls, '*', ''', '%' and tspecials (RFC 2231, section 7)
+static bool needsRFC2231Encoding(const char_t c) {
+
+	if (!parserHelpers::isPrint(c) || c == ' ') {
+		return true;
+	}
+
+	switch (c) {
+
+		case '*':
+		case '\'':
+		case '%':
+		// tspecials (RFC 2045, section 5.1)
+		case '(':
+		case ')':
+		case '<':
+		case '>':
+		case '@':
+		case ',':
+		case ';':
+		case ':':
+		case '\\':
+		case '"':
+		case '/':
+		case '[':
+		case ']':
+		case '?':
+		case '=':
+
+			return true;
+
+		default:
+
+			return false;
+	}
+}
+
+
+// Whether all bytes of a value in "ch" are percent-encoded in an extended
+// parameter: in charsets for which Base64 is recommended (ISO-2022), bytes
+// in the ASCII range do not stand for ASCII characters
+static bool needsRFC2231EncodingOfAllBytes(const charset& ch) {
+
+	encoding recommendedEnc;
+
+	return ch.getRecommendedEncoding(recommendedEnc) &&
+	       recommendedEnc == encoding(encodingTypes::BASE64);
 }
 
 
@@ -334,8 +448,12 @@ void parameter::generateImpl(
 	bool needQuotedPrintable = false;
 	size_t valueLength = 0;
 
-	// Use worst-case length name.length()+2 for 'name=' part of line
-	for (size_t i = 0 ; (i < value.length()) && (pos + name.length() + 2 + valueLength < ctx.getMaxLineLength() - 4) ; ++i, ++valueLength) {
+	for (size_t i = 0 ; i < value.length() ; ++i) {
+
+		// Use worst-case length name.length()+2 for 'name=' part of line
+		if (pos + name.length() + 2 + valueLength < ctx.getMaxLineLength() - 4) {
+			++valueLength;
+		}
 
 		switch (value[i]) {
 
@@ -364,7 +482,8 @@ void parameter::generateImpl(
 
 			default:
 
-				if (!parserHelpers::isAscii(value[i])) {
+				// 8-bit and control characters cannot be written as is
+				if (!parserHelpers::isAscii(value[i]) || isControlOtherThanTab(value[i])) {
 					needQuotedPrintable = true;
 					needQuoting = true;
 				}
@@ -374,6 +493,23 @@ void parameter::generateImpl(
 	}
 
 	const bool cutValue = (valueLength != value.length());  // has the value been cut?
+
+	// Send the value as RFC 2047 encoded words if needed, so that outlook
+	// express et.al. will understand the real filename (this is non-standard,
+	// RFC 2047 section 5), else fold it at white-space
+	const bool wordValue =
+		(needQuotedPrintable || cutValue || !m_value->getLanguage().empty()) &&
+		genMode != generationContext::PARAMETER_VALUE_NO_ENCODING;
+
+	const int wordFlags = wordValue ? getWordFlags(ctx, *m_value) : 0;
+
+	// Encoded words contain tspecials ('=', '?'), which are not
+	// allowed in a token (RFC 2045 section 5.1)
+	if (wordFlags & text::FORCE_ENCODING) {
+		needQuoting = true;
+	}
+
+	const size_t namePos = pos;
 
 	if (needQuoting) {
 
@@ -386,48 +522,78 @@ void parameter::generateImpl(
 		pos += name.length() + 1;
 	}
 
-	// Check whether there is a recommended encoding for this charset.
-	// If so, the whole buffer will be encoded. Else, the number of
-	// 7-bit (ASCII) bytes in the input will be used to determine if
-	// we need to encode the whole buffer.
-	encoding recommendedEnc;
-	const bool alwaysEncode = m_value->getCharset().getRecommendedEncoding(recommendedEnc);
-	bool extended = alwaysEncode;
+	// Values which are encoded as a whole are only sent in an extended parameter
+	const bool encodeAllBytes = needsRFC2231EncodingOfAllBytes(m_value->getCharset());
+	bool extended = encodeAllBytes;
 
-	if ((needQuotedPrintable || cutValue || !m_value->getLanguage().empty()) &&
-	    genMode != generationContext::PARAMETER_VALUE_NO_ENCODING) {
+	if (wordValue) {
 
-		// Send the name in quoted-printable, so outlook express et.al.
-		// will understand the real filename
-		size_t oldLen = sevenBitBuffer.length();
-		m_value->generate(sevenBitStream);
-		pos += sevenBitBuffer.length() - oldLen;
+		// Not output if there is only an extended parameter
+		if (genMode != generationContext::PARAMETER_VALUE_RFC2231_ONLY) {
+
+			string wordBuffer = generateWordValue(ctx, *m_value, wordFlags, pos);
+
+			// A fold before the first encoded word would add a space
+			// to the value: rather fold before the parameter
+			if ((wordFlags & text::FORCE_ENCODING) &&
+			    wordBuffer.compare(0, CRLF.length(), CRLF) == 0) {
+
+				if (namePos > NEW_LINE_SEQUENCE_LENGTH) {
+
+					sevenBitBuffer.clear();
+					sevenBitStream << NEW_LINE_SEQUENCE << name << "=\"";
+					pos = NEW_LINE_SEQUENCE_LENGTH + name.length() + 2;
+
+					wordBuffer = generateWordValue(ctx, *m_value, wordFlags, pos);
+				}
+
+				// Not even enough room on a new line: let it be longer
+				if (wordBuffer.compare(0, CRLF.length(), CRLF) == 0) {
+					wordBuffer.erase(0, NEW_LINE_SEQUENCE.length());
+				}
+			}
+
+			sevenBitStream << wordBuffer;
+			pos = positionAfter(wordBuffer, pos);
+		}
+
 		extended = true;		// also send with RFC-2231 encoding
 
 	} else {
 
-		// Do not chop off this value, but just add the complete name as one header line.
-		for (size_t i = 0, n = value.length(), curValueLength = 0 ;
-		     i < n && curValueLength < valueLength ; ++i) {
+		string plainValue;
 
-			const char_t c = value[i];
+		for (size_t i = 0 ; i < value.length() ; ++i) {
+
+			const char c = value[i];
 
 			if (/* needQuoting && */ (c == '"' || c == '\\')) {  // 'needQuoting' is implicit
 
-				sevenBitStream << '\\' << value[i];  // escape 'x' with '\x'
-				pos += 2;
+				plainValue += '\\';  // escape 'x' with '\x'
+				plainValue += c;
 
-			} else if (parserHelpers::isAscii(c)) {
+			} else if (parserHelpers::isAscii(c) && !isControlOtherThanTab(c)) {
 
-				sevenBitStream << value[i];
-				++pos;
-				++curValueLength;
+				plainValue += c;
 
 			} else {
 
 				extended = true;
 			}
 		}
+
+		// Do not chop off a value which does not fit on the line (in the
+		// NO_ENCODING mode), but fold it at white-space in the quoted-string
+		// (RFC 5322, section 3.2.4), or write it on a longer line
+		if (cutValue) {
+
+			plainValue = generateWordValue(
+				ctx, word(plainValue, charsets::US_ASCII), text::FORCE_NO_ENCODING, pos
+			);
+		}
+
+		sevenBitStream << plainValue;
+		pos = positionAfter(plainValue, pos);
 
 	} // !needQuotedPrintable
 
@@ -478,11 +644,12 @@ void parameter::generateImpl(
 		 */
 
 		// Check whether there is enough space for the first section:
-		// parameter name, section identifier, charset and separators
-		// + at least 5 characters for the value
+		// parameter name, section identifier, charset, language and
+		// separators + at least 5 characters for the value
 		const size_t firstSectionLength =
 			  name.length() + 4 /* *0*= */ + 2 /* '' */
-			+ m_value->getCharset().getName().length();
+			+ m_value->getCharset().getName().length()
+			+ m_value->getLanguage().length();
 
 		if (pos + firstSectionLength + 5 >= ctx.getMaxLineLength()) {
 
@@ -490,12 +657,13 @@ void parameter::generateImpl(
 			pos = NEW_LINE_SEQUENCE_LENGTH;
 		}
 
-		// Split text into multiple sections that fit on one line
+		// Split text into multiple sections that fit on one line;
+		// the first section starts at the current position
 		int sectionCount = 0;
 		std::vector <string> sectionText;
 
 		string currentSection;
-		size_t currentSectionLength = firstSectionLength;
+		size_t currentSectionLength = pos + firstSectionLength;
 
 		for (size_t i = 0 ; i < value.length() ; ++i) {
 
@@ -512,44 +680,8 @@ void parameter::generateImpl(
 
 			// Output next character
 			const char_t c = value[i];
-			bool encode = false;
 
-			switch (c) {
-
-				// special characters
-				case ' ':
-				case '\t':
-				case '\r':
-				case '\n':
-				case '%':
-				case '"':
-				case ';':
-				case ',':
-				case '(':
-				case ')':
-				case '<':
-				case '>':
-				case '@':
-				case ':':
-				case '/':
-				case '[':
-				case ']':
-				case '?':
-				case '=':
-
-					encode = true;
-					break;
-
-				default:
-
-					encode = (!parserHelpers::isPrint(c) ||
-					          !parserHelpers::isAscii(c) ||
-					          alwaysEncode);
-
-					break;
-			}
-
-			if (encode) {  // need encoding
+			if (encodeAllBytes || needsRFC2231Encoding(c)) {
 
 				const int h1 = static_cast <unsigned char>(c) / 16;
 				const int h2 = static_cast <unsigned char>(c) % 16;
@@ -558,14 +690,12 @@ void parameter::generateImpl(
 				currentSection += "0123456789ABCDEF"[h1];
 				currentSection += "0123456789ABCDEF"[h2];
 
-				pos += 3;
 				currentSectionLength += 3;
 
 			} else {
 
 				currentSection += value[i];
 
-				++pos;
 				++currentSectionLength;
 			}
 		}
@@ -580,22 +710,28 @@ void parameter::generateImpl(
 		for (int sectionNumber = 0 ; sectionNumber < sectionCount ; ++sectionNumber) {
 
 			os << name;
+			pos += name.length();
 
 			if (sectionCount != 1) {  // no section specifier when only a single one
 
-				os << '*';
-				os << sectionNumber;
+				const string number = utility::stringUtils::toString(sectionNumber);
+				os << '*' << number;
+				pos += 1 + number.length();
 			}
 
 			os << "*=";
+			pos += 2;
 
 			if (sectionNumber == 0) {
 
 				os << m_value->getCharset().getName();
-				os << '\'' << /* No language */ '\'';
+				os << '\'' << m_value->getLanguage() << '\'';
+				pos += m_value->getCharset().getName().length()
+					+ m_value->getLanguage().length() + 2;
 			}
 
 			os << sectionText[sectionNumber];
+			pos += sectionText[sectionNumber].length();
 
 			if (sectionNumber + 1 < sectionCount) {
 
@@ -627,36 +763,80 @@ size_t parameter::getGeneratedSize(const generationContext& ctx) {
 	const string& name = m_name;
 	const string& value = m_value->getBuffer();
 
-	const size_t bytesNeedingEncoding =
-		value.length() - utility::stringUtils::countASCIIchars(value.begin(), value.end());
-
 	const size_t valueLength = value.length();
 
 	// Compute generated length in the very worst case
 
-	// Non-encoded parameter + value (worst case: quoting + QP)
-	size_t len = name.length() + 1 /* = */ + 2 /* "" */ + 7 /* =?...?Q?...?= */
-		+ m_value->getCharset().getName().length() + valueLength + bytesNeedingEncoding * 2 + 1 /* ; */;
+	// Non-encoded parameter + value (worst case: fold + quoting + escaping,
+	// or white-space replaced with a fold)
+	size_t len = NEW_LINE_SEQUENCE.length() + name.length() + 1 /* = */ + 2 /* "" */
+		+ valueLength * 3 + 1 /* ; */;
 
-	// Encoded parameter + value
-	const size_t maxEncodedValueLengthOnLine =
-		  ctx.getMaxLineLength() - 2 /* CRLF */ - NEW_LINE_SEQUENCE_LENGTH
-		- name.length() - 5 /* *00*= */ - 1 /* ; */;
+	generationContext::EncodedParameterValueModes
+		genMode = ctx.getEncodedParameterValueMode();
 
-	const size_t encodedValueLength = (valueLength + bytesNeedingEncoding * 2)
-		+ m_value->getCharset().getName().length() + m_value->getLanguage().length() + 2 /* 2 x ' */;
+#if VMIME_ALWAYS_GENERATE_7BIT_PARAMETER
+	genMode = generationContext::PARAMETER_VALUE_RFC2231_AND_RFC2047;
+#endif
 
-	const size_t numberOfSections = 1 /* worst case: generation starts at the end of a line */
-		+ std::max(size_t(1), encodedValueLength / maxEncodedValueLengthOnLine);
+	// Or the value as a word (RFC 2047 encoded words or folded): as generated
+	// on a new line, + one more word if it starts further on the line
+	if (genMode == generationContext::PARAMETER_VALUE_RFC2047_ONLY ||
+	    genMode == generationContext::PARAMETER_VALUE_RFC2231_AND_RFC2047) {
 
-	len += numberOfSections * (name.length() + 5 /* *00*= */ + 1 /* ; */ + 2 /* CRLF */ + NEW_LINE_SEQUENCE_LENGTH) + encodedValueLength;
+		const string wordBuffer = generateWordValue(
+			ctx, *m_value, getWordFlags(ctx, *m_value), NEW_LINE_SEQUENCE_LENGTH + name.length() + 2
+		);
+
+		const size_t wordLength = NEW_LINE_SEQUENCE.length() + 8 /* =?*?Q??= */
+			+ m_value->getCharset().getName().length() + m_value->getLanguage().length()
+			+ 4 /* Base64 padding */;
+
+		len = std::max(len, NEW_LINE_SEQUENCE.length() + name.length() + 3 /* ="" */
+			+ wordBuffer.length() + wordLength + 1 /* ; */);
+	}
+
+	// + an extended parameter
+	if (genMode == generationContext::PARAMETER_VALUE_RFC2231_ONLY ||
+	    genMode == generationContext::PARAMETER_VALUE_RFC2231_AND_RFC2047) {
+
+		const bool encodeAllBytes = needsRFC2231EncodingOfAllBytes(m_value->getCharset());
+
+		size_t encodedValueLength = 0;
+
+		for (size_t i = 0 ; i < valueLength ; ++i) {
+			encodedValueLength += (encodeAllBytes || needsRFC2231Encoding(value[i])) ? 3 : 1;
+		}
+
+		// As split in generateImpl(), a section ends when the next character, if
+		// encoded, would reach the maximum line length: all but the first one,
+		// which may be empty, and the last one hold at least this
+		const size_t maxLineLength = ctx.getMaxLineLength();
+		const size_t sectionStart = NEW_LINE_SEQUENCE_LENGTH + name.length() + 6;
+
+		const size_t minSectionLength =
+			(maxLineLength > sectionStart + 3) ? maxLineLength - sectionStart - 3 : 1;
+
+		const size_t numberOfSections = 2 + encodedValueLength / minSectionLength;
+
+		size_t sectionNumberLength = 1;
+
+		for (size_t n = numberOfSections - 1 ; n >= 10 ; n /= 10) {
+			++sectionNumberLength;
+		}
+
+		len += numberOfSections * (name.length() + 1 /* * */ + sectionNumberLength + 2 /* *= */
+			+ 1 /* ; */ + NEW_LINE_SEQUENCE.length() /* fold */)
+			+ m_value->getCharset().getName().length() + m_value->getLanguage().length() + 2 /* 2 x ' */
+			+ encodedValueLength;
+	}
 
 	return len;
 
 }
 
 
-const std::vector <shared_ptr <component> > parameter::getChildComponents() {
+std::vector <shared_ptr <component> > parameter::getChildComponents() {
 
 	std::vector <shared_ptr <component> > list;
 

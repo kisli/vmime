@@ -26,6 +26,8 @@
 #include "vmime/parserHelpers.hpp"
 #include "vmime/utility/details/classicOStringStream.hpp"
 
+#include <limits>
+
 
 namespace vmime {
 
@@ -70,10 +72,126 @@ parameterizedHeaderField::~parameterizedHeaderField() {
 struct paramInfo {
 
 	bool extended;
-	std::vector <parameter::valueChunk> value;
+	std::map <unsigned int, parameter::valueChunk> sections;
 	size_t start;
 	size_t end;
 };
+
+
+// Add a parameter to the list of parameters being parsed, or a section
+// of a multi-section parameter (RFC-2231)
+static void addParameterSection(
+	std::map <string, paramInfo>& params,
+	string name,
+	const string& value,
+	const size_t start,
+	const size_t end
+) {
+
+	// Check for RFC-2231 extended parameters
+	bool extended = false;
+	bool encoded = false;
+
+	if (name[name.length() - 1] == '*') {
+
+		name.erase(name.end() - 1, name.end());
+
+		extended = true;
+		encoded = true;
+	}
+
+	// Check for RFC-2231 multi-section parameters
+	unsigned int section = 0;
+	const size_t star = name.find_last_of('*');
+
+	if (star != string::npos) {
+
+		bool allDigits = true;
+
+		for (size_t i = star + 1 ; allDigits && (i < name.length()) ; ++i) {
+			allDigits = parserHelpers::isDigit(name[i]);
+		}
+
+		if (allDigits) {
+
+			const size_t digits = name.length() - (star + 1);
+
+			// Leading zeroes are not allowed (RFC-2231, section 3):
+			// ignore this section, as well as an invalid number
+			if (digits == 0 || (digits > 1 && name[star + 1] == '0') ||
+			    digits > static_cast <size_t>(std::numeric_limits <unsigned int>::digits10)) {
+
+				return;
+			}
+
+			for (size_t i = star + 1 ; i < name.length() ; ++i) {
+				section = section * 10 + (name[i] - '0');
+			}
+
+			name.erase(name.begin() + star, name.end());
+			extended = true;
+		}
+	}
+
+	parameter::valueChunk chunk;
+	chunk.encoded = encoded;
+	chunk.data = value;
+
+	// Add/replace/modify the parameter
+	const std::map <string, paramInfo>::iterator it = params.find(name);
+
+	if (it != params.end()) {
+
+		paramInfo& info = (*it).second;
+
+		// An extended parameter replaces a normal one, whatever their order
+		if (info.extended && !extended) {
+			return;
+		}
+
+		if (!info.extended) {
+
+			info.extended = extended;
+			info.sections.clear();
+			info.start = start;
+		}
+
+		// Add a new section for a multi-section parameter (sections may
+		// appear in any order, and a duplicate section replaces the first one)
+		info.sections[section] = chunk;
+		info.end = end;
+
+	} else {
+
+		paramInfo info;
+		info.extended = extended;
+		info.sections[section] = chunk;
+		info.start = start;
+		info.end = end;
+
+		// Insert a new parameter
+		params.insert(std::map <string, paramInfo>::value_type(name, info));
+	}
+}
+
+
+// Get the value of a parameter, from its sections taken in order and up to
+// the first gap in the sequence, which is not allowed (RFC-2231, section 3)
+static std::vector <parameter::valueChunk> getParameterValue(const paramInfo& info) {
+
+	std::vector <parameter::valueChunk> value;
+
+	for (const auto& section : info.sections) {
+
+		if (section.first != value.size()) {
+			break;
+		}
+
+		value.push_back(section.second);
+	}
+
+	return value;
+}
 
 #endif // VMIME_BUILDING_DOC
 
@@ -252,79 +370,13 @@ void parameterizedHeaderField::parseImpl(
 				// Don't allow ill-formed parameters
 				if (attrStart != attrEnd && value.length()) {
 
-					string name(buffer.begin() + attrStart, buffer.begin() + attrEnd);
-
-					// Check for RFC-2231 extended parameters
-					bool extended = false;
-					bool encoded = false;
-
-					if (name[name.length() - 1] == '*') {
-
-						name.erase(name.end() - 1, name.end());
-
-						extended = true;
-						encoded = true;
-					}
-
-					// Check for RFC-2231 multi-section parameters
-					const size_t star = name.find_last_of('*');
-
-					if (star != string::npos) {
-
-						bool allDigits = true;
-
-						for (size_t i = star + 1 ; allDigits && (i < name.length()) ; ++i) {
-							allDigits = parserHelpers::isDigit(name[i]);
-						}
-
-						if (allDigits) {
-							name.erase(name.begin() + star, name.end());
-							extended = true;
-						}
-
-						// NOTE: we ignore section number, and we suppose that
-						// the sequence is correct (ie. the sections appear
-						// in order: param*0, param*1...)
-					}
-
-					// Add/replace/modify the parameter
-					const std::map <string, paramInfo>::iterator it = params.find(name);
-
-					if (it != params.end()) {
-
-						paramInfo& info = (*it).second;
-
-						// An extended parameter replaces a normal one
-						if (!info.extended) {
-
-							info.extended = extended;
-							info.value.clear();
-							info.start = attrStart;
-						}
-
-						// Append a new section for a multi-section parameter
-						parameter::valueChunk chunk;
-						chunk.encoded = encoded;
-						chunk.data = value;
-
-						info.value.push_back(chunk);
-						info.end = position + (p - pstart);
-
-					} else {
-
-						parameter::valueChunk chunk;
-						chunk.encoded = encoded;
-						chunk.data = value;
-
-						paramInfo info;
-						info.extended = extended;
-						info.value.push_back(chunk);
-						info.start = attrStart;
-						info.end = position + (p - pstart);
-
-						// Insert a new parameter
-						params.insert(std::map <string, paramInfo>::value_type(name, info));
-					}
+					addParameterSection(
+						params,
+						string(buffer.begin() + attrStart, buffer.begin() + attrEnd),
+						value,
+						attrStart,
+						position + (p - pstart)
+					);
 				}
 
 				// Skip white-spaces after this parameter
@@ -336,11 +388,17 @@ void parameterizedHeaderField::parseImpl(
 		     it != params.end() ; ++it) {
 
 			const paramInfo& info = (*it).second;
+			const std::vector <parameter::valueChunk> value = getParameterValue(info);
+
+			// Don't allow a multi-section parameter without its first section
+			if (value.empty()) {
+				continue;
+			}
 
 			// Append this parameter to the list
 			shared_ptr <parameter> param = make_shared <parameter>((*it).first);
 
-			param->parse(ctx, info.value);
+			param->parse(ctx, value);
 			param->setParsedBounds(info.start, info.end);
 
 			appendParameter(param);
@@ -349,6 +407,41 @@ void parameterizedHeaderField::parseImpl(
 
 	if (newPosition) {
 		*newPosition = end;
+	}
+}
+
+
+void parameterizedHeaderField::parseParameters(
+	parsingContext& ctx,
+	const std::vector <std::pair <string, string> >& params
+) {
+
+	removeAllParameters();
+
+	std::map <string, paramInfo> infos;
+
+	for (const auto& param : params) {
+
+		// Don't allow ill-formed parameters
+		if (!param.first.empty() && !param.second.empty()) {
+			addParameterSection(infos, param.first, param.second, 0, 0);
+		}
+	}
+
+	for (const auto& info : infos) {
+
+		const std::vector <parameter::valueChunk> value = getParameterValue(info.second);
+
+		// Don't allow a multi-section parameter without its first section
+		if (value.empty()) {
+			continue;
+		}
+
+		shared_ptr <parameter> param = make_shared <parameter>(info.first);
+
+		param->parse(ctx, value);
+
+		appendParameter(param);
 	}
 }
 
@@ -583,19 +676,19 @@ bool parameterizedHeaderField::isEmpty() const {
 }
 
 
-const shared_ptr <parameter> parameterizedHeaderField::getParameterAt(const size_t pos) {
+shared_ptr <parameter> parameterizedHeaderField::getParameterAt(const size_t pos) {
 
 	return m_params[pos];
 }
 
 
-const shared_ptr <const parameter> parameterizedHeaderField::getParameterAt(const size_t pos) const {
+shared_ptr <const parameter> parameterizedHeaderField::getParameterAt(const size_t pos) const {
 
 	return m_params[pos];
 }
 
 
-const std::vector <shared_ptr <const parameter> > parameterizedHeaderField::getParameterList() const {
+std::vector <shared_ptr <const parameter> > parameterizedHeaderField::getParameterList() const {
 
 	std::vector <shared_ptr <const parameter> > list;
 
@@ -611,13 +704,13 @@ const std::vector <shared_ptr <const parameter> > parameterizedHeaderField::getP
 }
 
 
-const std::vector <shared_ptr <parameter> > parameterizedHeaderField::getParameterList() {
+std::vector <shared_ptr <parameter> > parameterizedHeaderField::getParameterList() {
 
 	return m_params;
 }
 
 
-const std::vector <shared_ptr <component> > parameterizedHeaderField::getChildComponents() {
+std::vector <shared_ptr <component> > parameterizedHeaderField::getChildComponents() {
 
 	std::vector <shared_ptr <component> > list = headerField::getChildComponents();
 

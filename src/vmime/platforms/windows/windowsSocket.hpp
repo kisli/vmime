@@ -69,8 +69,8 @@ public:
 
 	unsigned int getStatus() const;
 
-	const string getPeerName() const;
-	const string getPeerAddress() const;
+	string getPeerName() const;
+	string getPeerAddress() const;
 
 	shared_ptr <net::timeoutHandler> getTimeoutHandler();
 	shared_ptr <net::tracer> m_tracer;
@@ -80,7 +80,7 @@ public:
 
 protected:
 
-	void throwSocketError(const int err);
+	[[noreturn]] void throwSocketError(const int err);
 
 	bool waitForData(const bool read, const bool write, const int msecs);
 
