@@ -488,7 +488,7 @@ VMIME_TEST_SUITE_BEGIN(IMAPIntegrationTest)
 		VASSERT_EQ("Sub-part count", 2, parts->getPartCount());
 		VASSERT_EQ("Sub-part 1 type", "text/plain", parts->getPartAt(0)->getType().generate());
 		VASSERT_EQ("Sub-part 2 type", "application/octet-stream", parts->getPartAt(1)->getType().generate());
-		VASSERT_EQ("Sub-part 2 name", "data.bin", parts->getPartAt(1)->getName());
+		VASSERT_EQ("Sub-part 2 name", "data.bin", parts->getPartAt(1)->getName().getBuffer());
 
 		// Whole message, as added
 		vmime::string extracted;
