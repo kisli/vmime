@@ -487,7 +487,7 @@ void IMAPConnection::authenticateSASL() {
 			    resp->response_done->response_tagged->resp_cond_state->
 			    	status == IMAPParser::resp_cond_state::OK) {
 
-				m_socket = saslSession->getSecuredSocket(m_socket);
+				setSocket(saslSession->getSecuredSocket(m_socket));
 				return;
 
 			} else {
@@ -986,6 +986,42 @@ IMAPParser::response* IMAPConnection::readResponse(IMAPParser::literalHandler* l
 	try {
 
 		return m_parser->readResponse(*m_tag, lh);
+
+	} catch (...) {
+
+		closeConnection();
+		throw;
+	}
+}
+
+
+IMAPParser::response* IMAPConnection::readResponseElement(IMAPParser::literalHandler* lh) {
+
+	if (!m_socket) {
+		throw exceptions::socket_not_connected_exception();
+	}
+
+	try {
+
+		return m_parser->readResponseElement(lh);
+
+	} catch (...) {
+
+		closeConnection();
+		throw;
+	}
+}
+
+
+bool IMAPConnection::waitForResponseLine(const int msecs) {
+
+	if (!m_socket) {
+		throw exceptions::socket_not_connected_exception();
+	}
+
+	try {
+
+		return m_parser->waitForLine(msecs);
 
 	} catch (...) {
 
