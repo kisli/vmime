@@ -80,6 +80,15 @@ vmime::shared_ptr <vmime::net::transport> createTransport(
 	vmime::shared_ptr <recordingTracer>& tracer
 );
 
+/** Creates a SMTP transport (not connected) to Postfix, which accepts
+  * messages for vmime@vmime.org without authentication, and delivers them
+  * to the INBOX of the default account. Lines sent and received are
+  * recorded by the returned tracer.
+  */
+vmime::shared_ptr <vmime::net::transport> createPostfixTransport(
+	vmime::shared_ptr <recordingTracer>& tracer
+);
+
 /** Makes the service use only the given SASL mechanism (eg. "PLAIN"):
   * authentication fails instead of trying another mechanism, or falling
   * back to a non-SASL authentication (IMAP LOGIN, POP3 APOP/USER/PASS).
@@ -93,6 +102,14 @@ void forceSASLMechanism(
   * (for IMAP, after the tag).
   */
 bool hasSentLine(
+	const vmime::shared_ptr <recordingTracer>& tracer,
+	const vmime::string& start
+);
+
+/** Returns the first line sent which starts with the given text (for IMAP,
+  * after the tag), or an empty string if there is none.
+  */
+vmime::string findSentLine(
 	const vmime::shared_ptr <recordingTracer>& tracer,
 	const vmime::string& start
 );
@@ -111,6 +128,14 @@ vmime::string makeTestMessage(const vmime::string& id);
 
 /** Contents of the attachment of the test message, once decoded. */
 vmime::string getTestMessageAttachment();
+
+/** Waits until the message with the given identifier (see makeTestMessage())
+  * is delivered to the INBOX of the default account, then deletes it.
+  *
+  * @return raw data of the message, or an empty string if it is not
+  * delivered within 10 seconds
+  */
+vmime::string fetchDeliveredMessage(const vmime::string& id);
 
 
 #endif // VMIME_TESTS_INTEGRATION_INTEGRATIONTESTUTILS_HPP_INCLUDED

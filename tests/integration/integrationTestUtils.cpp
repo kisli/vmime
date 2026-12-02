@@ -23,10 +23,14 @@
 
 #include "tests/integration/integrationTestUtils.hpp"
 
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
+#include <thread>
 
+#include "vmime/net/imap/IMAPFolder.hpp"
+#include "vmime/net/imap/IMAPSearchAttributes.hpp"
 #include "vmime/security/cert/defaultCertificateVerifier.hpp"
 #include "vmime/security/sasl/defaultSASLAuthenticator.hpp"
 #include "vmime/utility/details/classicOStringStream.hpp"
@@ -286,6 +290,20 @@ vmime::shared_ptr <vmime::net::transport> createTransport(
 }
 
 
+vmime::shared_ptr <vmime::net::transport> createPostfixTransport(
+	vmime::shared_ptr <recordingTracer>& tracer
+) {
+
+	vmime::shared_ptr <vmime::net::session> sess = vmime::net::session::create();
+	vmime::shared_ptr <vmime::net::transport> transport =
+		sess->getTransport(vmime::utility::url("smtp", SERVER_ADDRESS, 31525));
+
+	setupService(transport, SECURITY_NONE, tracer);
+
+	return transport;
+}
+
+
 void forceSASLMechanism(
 	const vmime::shared_ptr <vmime::net::service>& serv,
 	const vmime::string& mechName
@@ -301,21 +319,30 @@ bool hasSentLine(
 	const vmime::string& start
 ) {
 
+	return !findSentLine(tracer, start).empty();
+}
+
+
+vmime::string findSentLine(
+	const vmime::shared_ptr <recordingTracer>& tracer,
+	const vmime::string& start
+) {
+
 	for (const vmime::string& line : tracer->getSentLines()) {
 
 		if (line.compare(0, start.length(), start) == 0) {
-			return true;
+			return line;
 		}
 
 		// IMAP: skip the tag
 		const size_t sp = line.find(' ');
 
 		if (sp != vmime::string::npos && line.compare(sp + 1, start.length(), start) == 0) {
-			return true;
+			return line;
 		}
 	}
 
-	return false;
+	return "";
 }
 
 
@@ -361,4 +388,50 @@ vmime::string makeTestMessage(const vmime::string& id) {
 vmime::string getTestMessageAttachment() {
 
 	return vmime::string("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\xff", 11);
+}
+
+
+vmime::string fetchDeliveredMessage(const vmime::string& id) {
+
+	vmime::shared_ptr <recordingTracer> tracer;
+	vmime::shared_ptr <vmime::net::store> store =
+		createStore("imap", SECURITY_TLS, defaultAccount(), tracer);
+
+	store->connect();
+
+	vmime::shared_ptr <vmime::net::imap::IMAPFolder> inbox =
+		vmime::dynamicCast <vmime::net::imap::IMAPFolder>(store->getDefaultFolder());
+
+	inbox->open(vmime::net::folder::MODE_READ_WRITE);
+
+	vmime::net::imap::IMAPSearchAttributes byMessageId;
+	byMessageId.add(
+		vmime::net::imap::IMAPSearchTokenFactory::HEADER("Message-ID", "<" + id + "@vmime.org>")
+	);
+
+	vmime::string data;
+
+	// Delivery is asynchronous: wait for the message
+	for (int i = 0 ; i < 50 && data.empty() ; ++i) {
+
+		const std::vector <size_t> nums =
+			inbox->getMessageNumbersMatchingSearchAttributes(byMessageId);
+
+		if (nums.empty()) {
+
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			continue;
+		}
+
+		vmime::utility::outputStreamStringAdapter os(data);
+		inbox->getMessage(nums[0])->extract(os);
+
+		inbox->deleteMessages(vmime::net::messageSet::byNumber(nums[0]));
+		inbox->expunge();
+	}
+
+	inbox->close(false);
+	store->disconnect();
+
+	return data;
 }

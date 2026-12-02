@@ -24,3 +24,17 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+
+  postfix:
+    build: ./postfix
+    depends_on:
+      dovecot:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:31525:25"  # SMTP
+    healthcheck:
+      # Unlike "postfix status", does not log anything
+      test: [ "CMD", "postqueue", "-p" ]
+      interval: 2s
+      timeout: 5s
+      retries: 30

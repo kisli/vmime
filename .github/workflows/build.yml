@@ -89,25 +89,14 @@ jobs:
         sudo apt-get install -y --no-install-recommends cmake g++ libcppunit-dev libgnutls28-dev libgsasl-dev libicu-dev libssl-dev make pkg-config
     - name: clone-vmime
       uses: actions/checkout@v4
-    - name: start-servers
-      working-directory: tests/integration
-      run: |
-        ./gen-certs.sh
-        docker compose up -d --wait
-    - name: build
-      run: |
-        set -ex
-        cmake . -DVMIME_SENDMAIL_PATH:STRING="/usr/sbin/sendmail" -DVMIME_HAVE_TLS_SUPPORT:BOOL=ON -DVMIME_TLS_SUPPORT_LIB:STRING=${{ matrix.tls }} -DVMIME_HAVE_GSASL:BOOL=${{ matrix.have-gsasl }} -DVMIME_CHARSETCONV_LIB:STRING=icu -DVMIME_BUILD_TESTS=ON -DVMIME_BUILD_INTEGRATION_TESTS=ON -DVMIME_BUILD_SAMPLES=OFF
-        make "-j$(nproc)" run-integration-tests
+    - name: configure
+      run: cmake . -DVMIME_SENDMAIL_PATH:STRING="/usr/sbin/sendmail" -DVMIME_HAVE_TLS_SUPPORT:BOOL=ON -DVMIME_TLS_SUPPORT_LIB:STRING=${{ matrix.tls }} -DVMIME_HAVE_GSASL:BOOL=${{ matrix.have-gsasl }} -DVMIME_CHARSETCONV_LIB:STRING=icu -DVMIME_BUILD_SAMPLES=OFF
     - name: run-tests
-      env:
-        VMIME_INTEGRATION_TRACE: 1
-      run: ./build/bin/run-integration-tests 2> integration-trace.log
-    - name: logs
+      # Same script as for running the tests locally (see tests/integration/README.md)
+      run: tests/integration/run.sh .
+    - name: trace
       if: failure()
-      run: |
-        cat integration-trace.log || true
-        docker compose -f tests/integration/compose.yml logs
+      run: cat integration-trace.log || true
 
   build-cygwin:
     name: build-cygwin (openssl, iconv)
