@@ -239,8 +239,6 @@ void body::parseImpl(
 					const size_t bufferLen =
 						parser->read(buffer, std::min(end - pos, sizeof(buffer) / sizeof(buffer[0])));
 
-					buffer[sizeof(buffer) / sizeof(buffer[0]) - 1] = '\0';
-
 					// Skip transport padding bytes (SPACE or HTAB), if any
 					size_t boundarySkip = 0;
 
@@ -254,9 +252,13 @@ void body::parseImpl(
 					byte_t boundaryBytes[100];
 					size_t boundaryLen = 0;
 
-					for (byte_t c = buffer[boundarySkip] ;
-					     boundaryLen < bufferLen && boundaryLen < 100 && !(c == '\r' || c == '\n') ;
-					     ++boundaryLen, c = buffer[boundarySkip + boundaryLen]) {
+					for ( ; boundarySkip + boundaryLen < bufferLen && boundaryLen < 100 ; ++boundaryLen) {
+
+						const byte_t c = buffer[boundarySkip + boundaryLen];
+
+						if (c == '\r' || c == '\n') {
+							break;
+						}
 
 						boundaryBytes[boundaryLen] = c;
 					}
