@@ -50,6 +50,9 @@ the unit test of the class.
 When you fix a bug, also add a new test case to ensure the bug will not
 happen anymore.
 
+The "net" module also has integration tests, run against a real mail server
+in a Docker container: see tests/integration/README.md.
+
 
 1.3. Version Control
 --------------------

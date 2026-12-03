@@ -1,0 +1,40 @@
+# Mail servers used by the integration tests (see README.md)
+
+name: vmime-integration-tests
+
+services:
+
+  dovecot:
+    image: dovecot/dovecot:2.4.5
+    volumes:
+      - ./dovecot/auth.conf:/etc/dovecot/conf.d/auth.conf:ro
+      - ./dovecot/vmime.conf:/etc/dovecot/conf.d/zz-vmime.conf:ro
+      - ./dovecot/users:/etc/dovecot/users:ro
+      - ./certs/server.crt:/etc/dovecot/ssl/tls.crt:ro
+      - ./certs/server.key:/etc/dovecot/ssl/tls.key:ro
+    ports:
+      - "127.0.0.1:31143:31143"  # IMAP, STARTTLS
+      - "127.0.0.1:31993:31993"  # IMAP over TLS
+      - "127.0.0.1:31110:31110"  # POP3, STLS
+      - "127.0.0.1:31995:31995"  # POP3 over TLS
+      - "127.0.0.1:31587:31587"  # Submission, STARTTLS
+      - "127.0.0.1:31465:31465"  # Submission over TLS
+    healthcheck:
+      test: [ "CMD", "doveadm", "auth", "test", "vmime", "vmime-test" ]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  postfix:
+    build: ./postfix
+    depends_on:
+      dovecot:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:31525:25"  # SMTP
+    healthcheck:
+      # Unlike "postfix status", does not log anything
+      test: [ "CMD", "postqueue", "-p" ]
+      interval: 2s
+      timeout: 5s
+      retries: 30

@@ -68,6 +68,36 @@ jobs:
         make "-j$(nproc)"
         ctest --output-on-failure
 
+  integration-linux:
+    name: integration-linux (${{ matrix.tls }}, ${{ matrix.sasl }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tls: gnutls
+            sasl: gsasl
+            have-gsasl: ON
+          - tls: openssl
+            sasl: builtin-sasl
+            have-gsasl: OFF
+    steps:
+    - name: install-deps
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends cmake g++ libcppunit-dev libgnutls28-dev libgsasl-dev libicu-dev libssl-dev make pkg-config
+    - name: clone-vmime
+      uses: actions/checkout@v4
+    - name: configure
+      run: cmake . -DVMIME_SENDMAIL_PATH:STRING="/usr/sbin/sendmail" -DVMIME_HAVE_TLS_SUPPORT:BOOL=ON -DVMIME_TLS_SUPPORT_LIB:STRING=${{ matrix.tls }} -DVMIME_HAVE_GSASL:BOOL=${{ matrix.have-gsasl }} -DVMIME_CHARSETCONV_LIB:STRING=icu -DVMIME_BUILD_SAMPLES=OFF
+    - name: run-tests
+      # Same script as for running the tests locally (see tests/integration/README.md)
+      run: tests/integration/run.sh .
+    - name: trace
+      if: failure()
+      run: cat integration-trace.log || true
+
   build-cygwin:
     name: build-cygwin (openssl, iconv)
     runs-on: windows-latest
