@@ -98,8 +98,11 @@ private:
 };
 
 
-/** A filtered output stream which replaces "\n."
-  * sequences with "\n.." sequences.
+/** A filtered output stream which adds a dot at the beginning of each
+  * line which begins with a dot, including the first line of the data
+  * (dot-stuffing, as done by an SMTP client: RFC 5321, section 4.5.2).
+  * A LF alone does not end a line (RFC 5321, section 2.3.8), but a dot
+  * after it is also doubled, as some servers take it as a line end.
   */
 class VMIME_EXPORT dotFilteredOutputStream : public filteredOutputStream {
 

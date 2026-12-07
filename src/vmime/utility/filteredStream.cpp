@@ -151,47 +151,31 @@ void dotFilteredOutputStream::writeImpl(const byte_t* const data, const size_t c
 		return;
 	}
 
-	const byte_t* pos = data;
-	const byte_t* end = data + count;
-	const byte_t* start = data;
+	const byte_t* const end = data + count;
+	const byte_t* start = data;  // data not written yet
 
-	if (m_previousChar == '.') {
+	// A dot at the beginning of a line is doubled, so that the line is not
+	// taken as the end of the data, and the server only removes the dot
+	// added (RFC 5321, section 4.5.2). A line begins at the beginning of the
+	// data, and after LF, even alone: it does not end a line (RFC 5321,
+	// section 2.3.8), but some servers take it as a line end, and the data
+	// must not contain an end-of-data sequence for them
+	bool lineStart = (m_start || m_previousChar == '\n');
 
-		if (data[0] == '\n' || data[0] == '\r') {
+	for (const byte_t* pos = data ; pos != end ; ++pos) {
 
-			m_stream.write(".", 1);  // extra <DOT>
-			m_stream.write(data, 1);
+		if (lineStart && *pos == '.') {
 
-			pos = data + 1;
-		}
-	}
-
-	// Replace "\n." with "\n.."
-	while ((pos = std::find(pos, end, '.')) != end) {
-
-		const byte_t previousChar = (pos == data ? m_previousChar : *(pos - 1));
-
-		if (previousChar == '\n') {
-
-			m_stream.write(start, pos - start);
-			m_stream.write("..", 2);
-
-			start = pos + 1;
-
-		} else if (pos == data && m_start) {  // <DOT><CR><LF> at the beginning of content
-
-			m_stream.write(start, pos - start);
-
-			if (pos + 1 < end && (*(pos + 1) == '\n' || *(pos + 1) == '\r')) {
-				m_stream.write("..", 2);
-			} else {
-				m_stream.write(".", 1);
+			if (pos != start) {
+				m_stream.write(start, pos - start);
 			}
 
-			start = pos + 1;
+			m_stream.write(".", 1);  // extra <DOT>
+
+			start = pos;  // the dot itself is written with the data which follows
 		}
 
-		++pos;
+		lineStart = (*pos == '\n');
 	}
 
 	m_stream.write(start, end - start);
