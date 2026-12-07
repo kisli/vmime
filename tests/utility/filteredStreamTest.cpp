@@ -179,10 +179,29 @@ VMIME_TEST_SUITE_BEGIN(filteredStreamTest)
 		testFilteredOutputStreamHelper<FILTER>("6", "..\nfoobar", ".\nfoobar");
 		testFilteredOutputStreamHelper<FILTER>("7", "..\r\nfoobar", ".\r\nfoobar");
 		testFilteredOutputStreamHelper<FILTER>("8", "..\r\nfoobar", ".\r", "\nfoobar");
-		testFilteredOutputStreamHelper<FILTER>("9", ".foobar", ".foobar");
-		testFilteredOutputStreamHelper<FILTER>("10", ".foobar", ".", "foobar");
+		testFilteredOutputStreamHelper<FILTER>("9", "..foobar", ".foobar");
+		testFilteredOutputStreamHelper<FILTER>("10", "..foobar", ".", "foobar");
 
 		testFilteredOutputStreamHelper<FILTER>("11", "this is the first line\x0d\x0a...\x0d\x0aone dot\x0d\x0a....\x0d\x0atwo dots\x0d\x0a.....\x0d\x0athree... \x0d\x0a...\x0d\x0a..\x0d\x0a", "this is the first line\x0d\x0a..\x0d\x0aone dot\x0d\x0a...\x0d\x0atwo dots\x0d\x0a....\x0d\x0athree... \x0d\x0a..\x0d\x0a.\x0d\x0a");
+
+		// Dot at the end of a write, not at the beginning of a line
+		testFilteredOutputStreamHelper<FILTER>("12", "foo.\r\nbar", "foo.", "\r\nbar");
+		testFilteredOutputStreamHelper<FILTER>("13", "foo.\nbar", "foo.", "\nbar");
+		testFilteredOutputStreamHelper<FILTER>("14", "foo.bar", "foo.", "bar");
+
+		// Dot at the beginning of a line, at the end of a write
+		testFilteredOutputStreamHelper<FILTER>("15", "foo\r\n..\r\nbar", "foo\r\n.", "\r\nbar");
+		testFilteredOutputStreamHelper<FILTER>("16", "..\r\n", ".", "\r\n");
+		testFilteredOutputStreamHelper<FILTER>("17", "\r\n..x", "\r\n", ".", "x");
+		testFilteredOutputStreamHelper<FILTER>("18", "foo\r\n..bar", "foo\r", "\n", ".bar");
+
+		// Only the first dot of a line is doubled
+		testFilteredOutputStreamHelper<FILTER>("19", "....\r\n", "...\r\n");
+		testFilteredOutputStreamHelper<FILTER>("20", "....\r\n", "..", ".", "\r\n");
+		testFilteredOutputStreamHelper<FILTER>("21", "a.b\n..c", "a.b\n.c");
+
+		// One byte at a time
+		testFilteredOutputStreamHelper<FILTER>("22", "..\r\nx.\r\n..", ".", "\r", "\n", "x", ".", "\r", "\n", ".");
 	}
 
 	static bool isAtLineStartAfter(const std::initializer_list <std::string>& writes) {
