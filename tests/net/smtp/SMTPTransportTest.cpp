@@ -793,6 +793,7 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VMIME_TEST(test8BITMIME_messageAttachment)
 		VMIME_TEST(testCanonicalLineEndings)
 		VMIME_TEST(testEndOfData)
+		VMIME_TEST(testDataSentInBlocks)
 		VMIME_TEST(testSize_NotLowerThanActual)
 		VMIME_TEST(testExtensionKeywordsCase)
 		VMIME_TEST(testRejectedRecipient)
@@ -2473,6 +2474,55 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 			}
 
 			VASSERT_EQ("Message " + std::to_string(i + 1), received[1] + bodies[i].second, received[0]);
+		}
+	}
+
+	// The message data is sent in blocks, with the end-of-data sequence,
+	// rather than in many small writes (eg. for each dot doubled)
+	void testDataSentInBlocks() {
+
+		// Lines which start with a dot: the dots are doubled
+		{
+			vmime::string data = "Subject: Test\r\n\r\n";
+			vmime::string expected = data;
+
+			for (int i = 0 ; i < 1000 ; ++i) {
+
+				data += ".x\r\n";
+				expected += "..x\r\n";
+			}
+
+			vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport({});
+
+			send8bitTestData(tr, data);
+
+			const std::vector <vmime::string>& messages = eightBitSMTPTestSocket::getMessages();
+
+			VASSERT_EQ("1.1", 1, messages.size());
+			VASSERT_EQ("1.2", expected, messages[0]);
+			VASSERT_EQ("1.3", 1, eightBitSMTPTestSocket::getDataWriteCount());
+		}
+
+		// Data larger than the buffer (64 KB)
+		{
+			vmime::string data = "Subject: Test\r\n\r\n";
+
+			while (data.length() < 200000) {
+				data += "Line\r\n";
+			}
+
+			vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport({});
+
+			send8bitTestData(tr, data);
+
+			const std::vector <vmime::string>& messages = eightBitSMTPTestSocket::getMessages();
+
+			// Blocks of 64 KB, the last one with the end of data ("." CRLF)
+			const size_t expectedWrites = (data.length() + 3 + 65535) / 65536;
+
+			VASSERT_EQ("2.1", 1, messages.size());
+			VASSERT_EQ("2.2", data, messages[0]);
+			VASSERT_EQ("2.3", expectedWrites, eightBitSMTPTestSocket::getDataWriteCount());
 		}
 	}
 
