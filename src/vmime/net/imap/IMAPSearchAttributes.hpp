@@ -111,7 +111,17 @@ public:
 	static IMAPSearchTokenPtr SINCE(const datetime&);
 	static IMAPSearchTokenPtr SMALLER(uint32_t);
 	static IMAPSearchTokenPtr SUBJECT(const string&);
-	static IMAPSearchTokenPtr TEXT(const string&);
+
+	/** Search for messages which contain the specified string in their
+	  * header or body.
+	  *
+	  * TEXT is also a function-like macro defined by <windows.h>: the name
+	  * is enclosed in parentheses so that the macro is not expanded. For
+	  * the same reason, Windows code must call this function as
+	  * (IMAPSearchTokenFactory::TEXT)(str) after including <windows.h>.
+	  */
+	static IMAPSearchTokenPtr (TEXT)(const string&);
+
 	static IMAPSearchTokenPtr TO(const string&);
 	static IMAPSearchTokenPtr UID(const vmime::net::messageSet&);
 	static IMAPSearchTokenPtr UID(const vmime::net::messageSet&&);

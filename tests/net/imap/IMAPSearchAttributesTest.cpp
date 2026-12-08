@@ -23,6 +23,12 @@
 
 #include "tests/testUtils.hpp"
 
+// <windows.h> defines a TEXT() macro: check that it does not clash with
+// IMAPSearchTokenFactory::TEXT() (issue #442)
+#ifdef _WIN32
+	#include <windows.h>
+#endif
+
 #include "vmime/net/imap/IMAPSearchAttributes.hpp"
 
 
@@ -33,6 +39,7 @@ VMIME_TEST_SUITE_BEGIN(IMAPSearchAttributesTest)
 
 	VMIME_TEST_LIST_BEGIN
 		VMIME_TEST(testStringToken)
+		VMIME_TEST(testTextToken)
 		VMIME_TEST(testHeaderToken)
 		VMIME_TEST(testFlagToken)
 	VMIME_TEST_LIST_END
@@ -51,6 +58,17 @@ VMIME_TEST_SUITE_BEGIN(IMAPSearchAttributesTest)
 		VASSERT_EQ("1", "SUBJECT \"hello world\"", keys[0]);
 		VASSERT_EQ("2", "FROM \"say \\\"hello\\\" \\\\o/\"", keys[1]);
 		VASSERT_EQ("3", "BODY \"textA001 LOGOUT\"", keys[2]);
+	}
+
+	void testTextToken() {
+
+		IMAPSearchAttributes attrs;
+		attrs.add((IMAPSearchTokenFactory::TEXT)("hello world"));
+
+		const std::vector <vmime::string> keys = attrs.generate();
+
+		VASSERT_EQ("size", 1, keys.size());
+		VASSERT_EQ("1", "TEXT \"hello world\"", keys[0]);
 	}
 
 	void testHeaderToken() {

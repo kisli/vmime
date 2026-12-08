@@ -461,7 +461,8 @@ IMAPSearchTokenPtr IMAPSearchTokenFactory::SUBJECT(const string& keyword) {
 }
 
 
-IMAPSearchTokenPtr IMAPSearchTokenFactory::TEXT(const string& keyword) {
+// Parentheses prevent the expansion of the TEXT() macro from <windows.h>
+IMAPSearchTokenPtr (IMAPSearchTokenFactory::TEXT)(const string& keyword) {
 
 	return vmime::make_shared <helpers::stringToken>("TEXT", keyword);
 }
