@@ -46,6 +46,7 @@
 #include "vmime/utility/streamUtils.hpp"
 #include "vmime/utility/outputStreamAdapter.hpp"
 #include "vmime/utility/inputStreamStringAdapter.hpp"
+#include "vmime/utility/details/bufferedOutputStream.hpp"
 #include "vmime/utility/details/classicOStringStream.hpp"
 
 
@@ -933,10 +934,14 @@ void SMTPTransport::sendData(
 	// end-of-data delimiter (the incomplete message must not be delivered)
 	try {
 
-		// Send the message data
-		// Stream copy with "\n." to "\n.." transformation
 		utility::outputStreamSocketAdapter sos(*m_connection->getSocket());
-		utility::dotFilteredOutputStream fos(sos);
+
+		// The data is sent in blocks, rather than in many small writes (eg.
+		// for each dot doubled, which is written separately)
+		utility::details::bufferedOutputStream bos(sos);
+
+		// Dot-stuffing (RFC 5321, section 4.5.2)
+		utility::dotFilteredOutputStream fos(bos);
 
 		// Lines must end with CRLF (RFC 5321, section 2.3.8)
 		utility::LFToCRLFFilteredOutputStream crlfStream(fos);
@@ -950,13 +955,14 @@ void SMTPTransport::sendData(
 
 		utility::bufferedStreamCopy(is, checkingStream, size, progress);
 
-		fos.flush();
+		// Send end-of-data delimiter, with the end of the data: its first
+		// CRLF is the one which ends the last line of the data, or the DATA
+		// command if there is no data, so an extra CRLF must not be added,
+		// unless the data does not end with CRLF (RFC 5321, section 4.1.1.4)
+		const string endOfData = fos.isAtLineStart() ? ".\r\n" : "\r\n.\r\n";
 
-		// Send end-of-data delimiter: its first CRLF is the one which ends
-		// the last line of the data, or the DATA command if there is no data,
-		// so an extra CRLF must not be added, unless the data does not end
-		// with CRLF (RFC 5321, section 4.1.1.4)
-		m_connection->getSocket()->send(fos.isAtLineStart() ? ".\r\n" : "\r\n.\r\n");
+		bos.write(endOfData.data(), endOfData.length());
+		bos.flush();
 
 	} catch (...) {
 

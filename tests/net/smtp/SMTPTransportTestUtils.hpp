@@ -746,7 +746,8 @@ vmime::string UTF8SMTPTestSocket <SUPPORTS_UTF8, SUPPORTS_8BITMIME>::sm_messageD
   * commands sent by the client (except EHLO and QUIT) are recorded, as
   * well as the messages delivered (ie. received with DATA, or with BDAT
   * up to the last chunk), as they were received. With DATA, the CRLF which
-  * ends the last line is part of the message.
+  * ends the last line is part of the message. The number of writes in which
+  * the data is received with DATA is also counted.
   *
   * The addresses whose local part starts with "rejected" are rejected
   * in MAIL and RCPT commands. Like some servers, it accepts the DATA
@@ -771,6 +772,7 @@ public:
 		getExtensions() = extensions;
 		getCommands().clear();
 		getMessages().clear();
+		getDataWriteCount() = 0;
 	}
 
 	static std::vector <vmime::string>& getCommands() {
@@ -785,12 +787,24 @@ public:
 		return messages;
 	}
 
+	// Number of writes in which the message data has been received after
+	// the DATA command
+	static size_t& getDataWriteCount() {
+
+		static size_t count = 0;
+		return count;
+	}
+
 	void onConnected() {
 
 		localSend("220 test.vmime.org Service ready\r\n");
 	}
 
 	void onDataReceived() {
+
+		if (m_state == STATE_DATA) {
+			++getDataWriteCount();
+		}
 
 		// The data is kept as received, to check its line endings
 		vmime::byte_t buffer[4096];
