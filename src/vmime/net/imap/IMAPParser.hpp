@@ -4827,6 +4827,7 @@ public:
 		sok->receive(receiveBuffer);
 
 		if (receiveBuffer.empty()) {
+			throwIfClosed(*sok);
 			sok->waitForRead(msecs);
 			sok->receive(receiveBuffer);
 		}
@@ -5024,6 +5025,17 @@ public:
 		return (line);
 	}
 
+	/** A socket the server closed (eg. a TLS close_notify after a BYE)
+	  * returns no data and never will: waiting for more only ends when the
+	  * time-out does. Throw at once instead.
+	  */
+	static void throwIfClosed(socket& sok) {
+
+		if (!sok.isConnected()) {
+			throw exceptions::socket_exception("Connection closed by the server");
+		}
+	}
+
 	/** Fill in the input buffer with data available from the socket stream.
 	  * The function blocks until some data is available.
 	  */
@@ -5054,6 +5066,8 @@ public:
 			sok->receive(receiveBuffer);
 
 			if (receiveBuffer.empty()) {   // buffer is empty
+
+				throwIfClosed(*sok);
 
 				if (sok->getStatus() & socket::STATUS_WANT_WRITE) {
 					sok->waitForWrite();
@@ -5125,6 +5139,8 @@ public:
 			sok->receive(receiveBuffer);
 
 			if (receiveBuffer.empty()) {  // buffer is empty
+
+				throwIfClosed(*sok);
 
 				if (sok->getStatus() & socket::STATUS_WANT_WRITE) {
 					sok->waitForWrite();

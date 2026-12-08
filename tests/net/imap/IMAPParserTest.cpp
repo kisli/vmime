@@ -47,6 +47,7 @@ VMIME_TEST_SUITE_BEGIN(IMAPParserTest)
 		VMIME_TEST(testIDResponse_NIL)
 		VMIME_TEST(testKeywords_TurkishLocale)
 		VMIME_TEST(testReadResponseElement)
+		VMIME_TEST(testConnectionClosedByServer)
 	VMIME_TEST_LIST_END
 
 
@@ -767,6 +768,7 @@ VMIME_TEST_SUITE_BEGIN(IMAPParserTest)
 		auto socket = vmime::make_shared <testSocket>();
 		auto toh = vmime::make_shared <testTimeoutHandler>();
 
+		socket->connect("localhost", 143);
 		socket->localSend(respText);
 
 		auto parser = vmime::make_shared <vmime::net::imap::IMAPParser>();
@@ -818,6 +820,34 @@ VMIME_TEST_SUITE_BEGIN(IMAPParserTest)
 
 		VASSERT_NO_THROW("parse 6", resp.reset(parser->readResponseElement()));
 		VASSERT_THROW("parse 7", parser->readResponseElement(), vmime::exceptions::invalid_response);
+	}
+
+	void testConnectionClosedByServer() {
+
+		auto socket = vmime::make_shared <testSocket>();
+		auto toh = vmime::make_shared <testTimeoutHandler>();
+
+		socket->connect("localhost", 143);
+		socket->localSend("* BYE Server shutting down\r\n");
+		socket->disconnect();
+
+		auto parser = vmime::make_shared <vmime::net::imap::IMAPParser>();
+
+		parser->setSocket(socket);
+		parser->setTimeoutHandler(toh);
+
+		std::unique_ptr <vmime::net::imap::IMAPParser::response> resp;
+
+		// Data received before the server closed the connection is still read
+		VASSERT("wait 1", parser->waitForLine(10));
+		VASSERT_NO_THROW("parse 1", resp.reset(parser->readResponseElement()));
+		VASSERT_EQ("size 1", 1, resp->continue_req_or_response_data.size());
+		VASSERT("resp data", resp->continue_req_or_response_data[0]->response_data);
+		VASSERT("bye", resp->continue_req_or_response_data[0]->response_data->resp_cond_bye);
+
+		// No more data will come: fail at once rather than when the time-out expires
+		VASSERT_THROW("wait 2", parser->waitForLine(10), vmime::exceptions::socket_exception);
+		VASSERT_THROW("parse 2", parser->readResponseElement(), vmime::exceptions::socket_exception);
 	}
 
 VMIME_TEST_SUITE_END
