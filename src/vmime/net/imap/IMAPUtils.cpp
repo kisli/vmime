@@ -290,20 +290,31 @@ string IMAPUtils::toModifiedUTF7(
 				k = 10;
 			}
 
+			// Modified UTF-7 is base64 over UTF-16 (RFC 3501, 5.1.3): a
+			// character beyond the BMP is a surrogate pair. Writing a
+			// replacement character instead named another mailbox, so a
+			// folder called "📬 Inbox" could be listed but never opened.
+			const auto put16 = [&](const int unit) {
+				out += base64alphabet[b | unit >> k];
+				k -= 6;
+				for ( ; k >= 0 ; k -= 6) {
+					out += base64alphabet[(unit >> k) & 0x3f];
+				}
+				b = (unit << (-k)) & 0x3f;
+				k += 16;
+			};
+
+			if (ch > 0x10ffff) {
+				return "";  // error
+			}
+
 			if (ch & ~0xffff) {
-				ch = 0xfffe;
+				const int v = ch - 0x10000;
+				put16(0xd800 | (v >> 10));
+				put16(0xdc00 | (v & 0x3ff));
+			} else {
+				put16(ch);
 			}
-
-			out += base64alphabet[b | ch >> k];
-
-			k -= 6;
-
-			for ( ; k >= 0 ; k -= 6) {
-				out += base64alphabet[(ch >> k) & 0x3f];
-			}
-
-			b = (ch << (-k)) & 0x3f;
-			k += 16;
 
 		} else {
 

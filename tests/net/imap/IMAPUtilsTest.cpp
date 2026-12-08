@@ -92,6 +92,9 @@ VMIME_TEST_SUITE_BEGIN(IMAPUtilsTest)
 		VASSERT_EQ("ascii", "plain ascii text", IMAPUtils::toModifiedUTF7('/', FC("plain ascii text")));
 		VASSERT_EQ("special", "!\"#$%*+-;<=>@[]^_`{|}", IMAPUtils::toModifiedUTF7('/', FC("!\"#$%*+-;<=>@[]^_`{|}")));
 
+		// Characters beyond the BMP are encoded as UTF-16 surrogate pairs
+		VASSERT_EQ("non-BMP", "&2D3c7A- Inbox", IMAPUtils::toModifiedUTF7('/', FC("\xf0\x9f\x93\xac Inbox")));
+
 		#undef FC
 	}
 
@@ -108,6 +111,8 @@ VMIME_TEST_SUITE_BEGIN(IMAPUtilsTest)
 		VASSERT_EQ("escape char", FC("&"), IMAPUtils::fromModifiedUTF7("&-"));
 		VASSERT_EQ("ascii", FC("plain ascii text"), IMAPUtils::fromModifiedUTF7("plain ascii text"));
 		VASSERT_EQ("special", FC("!\"#$%*+;<=>@[]^_`{|}"), IMAPUtils::fromModifiedUTF7("!\"#$%*+-;<=>@[]^_`{|}"));
+
+		VASSERT_EQ("non-BMP", FC("\xf0\x9f\x93\xac Inbox"), IMAPUtils::fromModifiedUTF7("&2D3c7A- Inbox"));
 
 		#undef FC
 	}
