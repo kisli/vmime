@@ -29,7 +29,6 @@
 #include <clocale>
 
 #include "vmime/vmime.hpp"
-#include "vmime/platforms/posix/posixHandler.hpp"
 #include "vmime/net/imap/IMAPFolder.hpp"
 
 #include "example6_tracer.hpp"
