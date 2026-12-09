@@ -64,6 +64,8 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 		VMIME_TEST(testGenerate)
 		VMIME_TEST(testParseGuessBoundary)
 		VMIME_TEST(testParseGuessBoundaryWithTransportPadding)
+		VMIME_TEST(testParseGuessBoundaryLongTransportPadding)
+		VMIME_TEST(testParseGuessBoundaryAtEnd)
 		VMIME_TEST(testParseMissingLastBoundary)
 		VMIME_TEST(testPrologEpilog)
 		VMIME_TEST(testPrologEncoding)
@@ -367,6 +369,31 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 
 		VASSERT_EQ("part1-body", "BODY1", extractContents(p.getBody()->getPartAt(0)->getBody()->getContents()));
 		VASSERT_EQ("part2-body", "BODY2", extractContents(p.getBody()->getPartAt(1)->getBody()->getContents()));
+	}
+
+	void testParseGuessBoundaryLongTransportPadding() {
+
+		// More padding than the parser reads to guess the boundary:
+		// it must not read past its buffer, and no boundary is found
+		const vmime::string body = "--" + vmime::string(300, ' ');
+		const vmime::string str = "Content-Type: multipart/mixed\r\n\r\n" + body;
+
+		vmime::bodyPart p;
+		p.parse(str);
+
+		VASSERT_EQ("count", 0, p.getBody()->getPartCount());
+		VASSERT_EQ("contents", body, extractContents(p.getBody()->getContents()));
+	}
+
+	void testParseGuessBoundaryAtEnd() {
+
+		// Padded boundary at the very end of the body: the guessed
+		// boundary must not include the bytes after the body
+		vmime::bodyPart p;
+		p.parse("Content-Type: multipart/mixed\r\n\r\n--  A");
+
+		VASSERT_EQ("count", 1, p.getBody()->getPartCount());
+		VASSERT_NEQ("boundary", vmime::string::npos, p.generate().find("\r\n--A\r\n"));
 	}
 
 	void testParseHeaderDoesNotReadBody() {

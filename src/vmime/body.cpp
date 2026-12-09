@@ -30,7 +30,6 @@
 #include "vmime/utility/random.hpp"
 
 #include "vmime/utility/seekableInputStreamRegionAdapter.hpp"
-#include "vmime/utility/outputStreamAdapter.hpp"
 #include "vmime/utility/filteredStream.hpp"
 
 #include "vmime/parserHelpers.hpp"
@@ -38,46 +37,10 @@
 #include "vmime/emptyContentHandler.hpp"
 #include "vmime/stringContentHandler.hpp"
 #include "vmime/streamContentHandler.hpp"
-#include "vmime/utility/details/classicOStringStream.hpp"
+#include "vmime/utility/details/countingOutputStream.hpp"
 
 
 namespace vmime {
-
-
-namespace {
-
-	// Output stream which only counts the bytes written to it
-	class countingOutputStream : public utility::outputStream {
-
-	public:
-
-		countingOutputStream()
-			: m_count(0) {
-
-		}
-
-		size_t getCount() const {
-
-			return m_count;
-		}
-
-		void flush() {
-
-		}
-
-	protected:
-
-		void writeImpl(const byte_t* const /* data */, const size_t count) {
-
-			m_count += count;
-		}
-
-	private:
-
-		size_t m_count;
-	};
-
-}
 
 
 body::body()
@@ -239,8 +202,6 @@ void body::parseImpl(
 					const size_t bufferLen =
 						parser->read(buffer, std::min(end - pos, sizeof(buffer) / sizeof(buffer[0])));
 
-					buffer[sizeof(buffer) / sizeof(buffer[0]) - 1] = '\0';
-
 					// Skip transport padding bytes (SPACE or HTAB), if any
 					size_t boundarySkip = 0;
 
@@ -254,9 +215,13 @@ void body::parseImpl(
 					byte_t boundaryBytes[100];
 					size_t boundaryLen = 0;
 
-					for (byte_t c = buffer[boundarySkip] ;
-					     boundaryLen < bufferLen && boundaryLen < 100 && !(c == '\r' || c == '\n') ;
-					     ++boundaryLen, c = buffer[boundarySkip + boundaryLen]) {
+					for ( ; boundarySkip + boundaryLen < bufferLen && boundaryLen < 100 ; ++boundaryLen) {
+
+						const byte_t c = buffer[boundarySkip + boundaryLen];
+
+						if (c == '\r' || c == '\n') {
+							break;
+						}
 
 						boundaryBytes[boundaryLen] = c;
 					}
@@ -476,6 +441,24 @@ text body::getActualEpilogText(const generationContext& ctx) const {
 }
 
 
+string body::getActualBoundary() const {
+
+	// Use current boundary string, if specified
+	if (m_part) {
+
+		shared_ptr <contentTypeField> ctf =
+			m_part->getHeader()->findField <contentTypeField>(fields::CONTENT_TYPE);
+
+		if (ctf && ctf->hasBoundary()) {
+			return ctf->getBoundary();
+		}
+	}
+
+	// Otherwise, the boundary found when the body was parsed, or a random one
+	return m_boundary.empty() ? generateRandomBoundaryString() : m_boundary;
+}
+
+
 void body::generateImpl(
 	const generationContext& ctx,
 	utility::outputStream& os,
@@ -486,37 +469,7 @@ void body::generateImpl(
 	// MIME-Multipart
 	if (getPartCount() != 0) {
 
-		string boundary;
-
-		if (!m_part) {
-
-			boundary = m_boundary.empty() ? generateRandomBoundaryString() : m_boundary;
-
-		} else {
-
-			// Use current boundary string, if specified. If no "Content-Type" field is
-			// present, or the boundary is not specified, generate a random one
-			shared_ptr <contentTypeField> ctf =
-				m_part->getHeader()->findField <contentTypeField>(fields::CONTENT_TYPE);
-
-			if (ctf) {
-
-				if (ctf->hasBoundary()) {
-
-					boundary = ctf->getBoundary();
-
-				} else {
-
-					// No boundary string specified
-					boundary = m_boundary.empty() ? generateRandomBoundaryString() : m_boundary;
-				}
-
-			} else {
-
-				// No Content-Type (and no boundary string specified)
-				boundary = m_boundary.empty() ? generateRandomBoundaryString() : m_boundary;
-			}
-		}
+		const string boundary = getActualBoundary();
 
 		const text prologText = getActualPrologText(ctx);
 		const text epilogText = getActualEpilogText(ctx);
@@ -592,43 +545,45 @@ size_t body::getGeneratedSize(const generationContext& ctx) {
 	// MIME-Multipart
 	if (getPartCount() != 0) {
 
-		size_t size = 0;
+		// Boundaries, as written by generateImpl(): "--" boundary before the
+		// first part, each part being preceded by CRLF and followed by CRLF
+		// "--" boundary, then "--" CRLF (if the body has no boundary, a random
+		// one is generated again, but it always has the same length)
+		const size_t boundaryLength = getActualBoundary().length();
 
-		// Size of parts and boundaries
+		size_t size = 2 + boundaryLength + 4;
+
 		for (size_t p = 0 ; p < getPartCount() ; ++p) {
-			size += 100;  // boundary, CRLF...
-			size += getPartAt(p)->getGeneratedSize(ctx);
+			size += 2 + getPartAt(p)->getGeneratedSize(ctx) + 4 + boundaryLength;
 		}
 
-		// Size of prolog/epilog text
+		// Size of prolog/epilog text, each followed by CRLF
 		const text prologText = getActualPrologText(ctx);
 
 		if (!prologText.isEmpty()) {
 
-			utility::details::classicOStringStream oss;
-			utility::outputStreamAdapter osa(oss);
+			utility::details::countingOutputStream counter;
 
 			prologText.encodeAndFold(
-				ctx, osa, 0, NULL,
+				ctx, counter, 0, NULL,
 				text::FORCE_NO_ENCODING | text::NO_NEW_LINE_SEQUENCE
 			);
 
-			size += oss.str().size();
+			size += counter.getCount() + 2;
 		}
 
 		const text epilogText = getActualEpilogText(ctx);
 
 		if (!epilogText.isEmpty()) {
 
-			utility::details::classicOStringStream oss;
-			utility::outputStreamAdapter osa(oss);
+			utility::details::countingOutputStream counter;
 
 			epilogText.encodeAndFold(
-				ctx, osa, 0, NULL,
+				ctx, counter, 0, NULL,
 				text::FORCE_NO_ENCODING | text::NO_NEW_LINE_SEQUENCE
 			);
 
-			size += oss.str().size();
+			size += counter.getCount() + 2;
 		}
 
 		return size;
@@ -639,24 +594,33 @@ size_t body::getGeneratedSize(const generationContext& ctx) {
 		const encoding enc = getEncoding();
 
 		// The contents are copied as is, except for their line endings, which
-		// are converted to CRLF (see generateImpl()): if possible, compute the
-		// actual size, as the declared size of a message should not be lower
-		// than its actual size (RFC 1870, section 6)
+		// are converted to CRLF (see generateImpl()), also between identity
+		// encodings (eg. contents parsed as 7bit, generated as 8bit): if
+		// possible, compute the actual size, as the declared size of a message
+		// should not be lower than its actual size (RFC 1870, section 6)
 		const bool copiedAsIs =
 			enc == m_contents->getEncoding() ||
-			(!m_contents->isEncoded() &&
-			 (enc == encoding(encodingTypes::SEVEN_BIT) || enc == encoding(encodingTypes::EIGHT_BIT)));
+			(enc.isIdentity() && m_contents->getEncoding().isIdentity());
 
-		if (copiedAsIs && enc != encoding(encodingTypes::BINARY) && m_contents->isBuffered()) {
+		// The size of binary data copied as is, or of contents which VMime
+		// encodes in Base64 (not encoded, or with an identity encoding), is
+		// known exactly from their length, if it is known (not 0); otherwise,
+		// contents which can be read again are generated to compute their
+		// size, rather than estimated from their length (eg. the worst case
+		// for Quoted-Printable, or 0 if the length is unknown)
+		const bool sizeFromLength =
+			m_contents->getLength() != 0 &&
+			((copiedAsIs && enc == encoding(encodingTypes::BINARY)) ||
+			 (m_contents->getEncoding().isIdentity() && enc == encoding(encodingTypes::BASE64)));
 
-			countingOutputStream counter;
-			utility::LFToCRLFFilteredOutputStream crlfStream(counter);
+		if (!sizeFromLength && m_contents->isBuffered()) {
 
-			m_contents->extractRaw(crlfStream);
+			utility::details::countingOutputStream counter;
+			generate(ctx, counter);
 
 			return counter.getCount();
 
-		} else if (enc == m_contents->getEncoding()) {
+		} else if (copiedAsIs) {
 
 			// No re-encoding has to be performed
 			return m_contents->getLength();

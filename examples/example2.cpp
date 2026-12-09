@@ -36,7 +36,6 @@
 #include <clocale>
 
 #include "vmime/vmime.hpp"
-#include "vmime/platforms/posix/posixHandler.hpp"
 
 
 int main() {

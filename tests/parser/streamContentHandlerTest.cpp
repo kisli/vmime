@@ -38,6 +38,7 @@ VMIME_TEST_SUITE_BEGIN(streamContentHandlerTest)
 		VMIME_TEST(testExtractRaw_Encoded)
 		VMIME_TEST(testGenerate)
 		VMIME_TEST(testGenerate_Encoded)
+		VMIME_TEST(testGenerate_IdentityEncodings)
 	VMIME_TEST_LIST_END
 
 
@@ -189,6 +190,68 @@ VMIME_TEST_SUITE_BEGIN(streamContentHandlerTest)
 
 		// Data should be reencoded from QP to B64
 		VASSERT_EQ("generate", "Zm9vEjRWYmFy", oss.str());
+	}
+
+	// Data encoded with an identity encoding is the decoded data (RFC 2045,
+	// section 6.2): it is copied as is to another identity encoding, and
+	// generated with another encoding as data which is not encoded
+	void testGenerate_IdentityEncodings() {
+
+		const vmime::string data("Gr\xc3\xbc\xc3\x9f" "e\r\nLine 2\n");
+
+		const char* const identities[][2] = {
+			{ "7bit", "8bit" }, { "8bit", "7bit" }, { "8bit", "binary" }, { "binary", "8bit" }, { "8bits", "8bit" }
+		};
+
+		for (const auto& encodings : identities) {
+
+			vmime::streamContentHandler cth(
+				vmime::make_shared <vmime::utility::inputStreamStringAdapter>(data),
+				data.length(), vmime::encoding(encodings[0])
+			);
+
+			std::ostringstream oss;
+			vmime::utility::outputStreamAdapter osa(oss);
+
+			cth.generate(osa, vmime::encoding(encodings[1]));
+
+			VASSERT_EQ(vmime::string(encodings[0]) + " to " + encodings[1], data, oss.str());
+		}
+
+		vmime::streamContentHandler cthEncoded(
+			vmime::make_shared <vmime::utility::inputStreamStringAdapter>(data),
+			data.length(), vmime::encoding("8bit")
+		);
+
+		vmime::streamContentHandler cthNotEncoded(
+			vmime::make_shared <vmime::utility::inputStreamStringAdapter>(data), data.length()
+		);
+
+		cthEncoded.setContentTypeHint(vmime::mediaType("text", "plain"));
+		cthNotEncoded.setContentTypeHint(vmime::mediaType("text", "plain"));
+
+		std::ostringstream oss1, oss2;
+		vmime::utility::outputStreamAdapter osa1(oss1), osa2(oss2);
+
+		cthEncoded.generate(osa1, vmime::encoding("quoted-printable"));
+		cthNotEncoded.generate(osa2, vmime::encoding("quoted-printable"));
+
+		VASSERT_EQ("8bit to quoted-printable", oss2.str(), oss1.str());
+
+		// Encoded data generated with an identity encoding is decoded
+		const vmime::string qp("foo=12=34=56bar");
+
+		vmime::streamContentHandler cthQP(
+			vmime::make_shared <vmime::utility::inputStreamStringAdapter>(qp),
+			qp.length(), vmime::encoding("quoted-printable")
+		);
+
+		std::ostringstream oss3;
+		vmime::utility::outputStreamAdapter osa3(oss3);
+
+		cthQP.generate(osa3, vmime::encoding("8bit"));
+
+		VASSERT_EQ("quoted-printable to 8bit", "foo\x12\x34\x56" "bar", oss3.str());
 	}
 
 VMIME_TEST_SUITE_END
