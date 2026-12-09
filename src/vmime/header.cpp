@@ -24,6 +24,7 @@
 #include "vmime/header.hpp"
 #include "vmime/parserHelpers.hpp"
 
+#include "vmime/utility/details/countingOutputStream.hpp"
 #include "vmime/utility/details/lineBreakCheckingOutputStream.hpp"
 
 #include <algorithm>
@@ -163,7 +164,12 @@ void header::generateImpl(
 
 size_t header::getGeneratedSize(const generationContext& ctx) {
 
-	return component::getGeneratedSize(ctx) + 2 * m_fields.size() /* CRLF */;
+	// The header fields are generated to compute their size, as their folding
+	// depends on the position of their value on the line
+	utility::details::countingOutputStream counter;
+	generate(ctx, counter);
+
+	return counter.getCount();
 }
 
 

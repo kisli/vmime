@@ -23,6 +23,8 @@
 
 #include "tests/testUtils.hpp"
 
+#include "vmime/contentTypeField.hpp"
+
 
 VMIME_TEST_SUITE_BEGIN(bodyTest)
 
@@ -31,6 +33,10 @@ VMIME_TEST_SUITE_BEGIN(bodyTest)
 		VMIME_TEST(testGenerate_NonText)
 		VMIME_TEST(testGenerate_CanonicalLineEndings)
 		VMIME_TEST(testGetGeneratedSize_CanonicalLineEndings)
+		VMIME_TEST(testGetGeneratedSize_Encoded)
+		VMIME_TEST(testGetGeneratedSize_UnknownLength)
+		VMIME_TEST(testGetGeneratedSize_NotBuffered)
+		VMIME_TEST(testGetGeneratedSize_Multipart)
 		VMIME_TEST(testGenerate_Binary)
 		VMIME_TEST(testGenerate_ParsedWithLF)
 		VMIME_TEST(testGenerate_IdentityEncodings)
@@ -171,6 +177,197 @@ VMIME_TEST_SUITE_BEGIN(bodyTest)
 			createBodyPart("Binary\ndata\r", octetStream, vmime::encoding("binary"));
 
 		VASSERT_EQ("binary", p4->getBody()->generate().length(), p4->getBody()->getGeneratedSize(ctx));
+	}
+
+	// Generate a component with the specified context
+	static vmime::string generateWith(const vmime::component& comp, const vmime::generationContext& ctx) {
+
+		vmime::string out;
+		vmime::utility::outputStreamStringAdapter os(out);
+
+		comp.generate(ctx, os);
+
+		return out;
+	}
+
+	// The size of contents encoded by VMime is the actual size, rather than
+	// an estimate (eg. the worst case for Quoted-Printable)
+	void testGetGeneratedSize_Encoded() {
+
+		const vmime::generationContext& ctx = vmime::generationContext::getDefaultContext();
+		const vmime::mediaType textPlain("text", "plain");
+
+		vmime::string text;
+
+		for (int i = 0 ; i < 100 ; ++i) {
+			text += "Voil\xc3\xa0 un texte en fran\xc3\xa7" "ais, assez long pour que ses lignes soient coup\xc3\xa9" "es.\n";
+		}
+
+		vmime::shared_ptr <vmime::bodyPart> p1 = createBodyPart(text, textPlain, vmime::encoding("quoted-printable"));
+
+		VASSERT_EQ("1", generateWith(*p1->getBody(), ctx).length(), p1->getBody()->getGeneratedSize(ctx));
+
+		// Contents encoded in Base64, which contain text with LF line endings,
+		// and are decoded (their line endings are converted to CRLF)
+		vmime::string encoded;
+		vmime::utility::outputStreamStringAdapter os(encoded);
+		vmime::utility::inputStreamStringAdapter is(text);
+
+		vmime::encoding("base64").getEncoder()->encode(is, os);
+
+		vmime::shared_ptr <vmime::bodyPart> p2 =
+			createBodyPart(encoded, textPlain, vmime::encoding("8bit"), vmime::encoding("base64"));
+
+		VASSERT_EQ("2", generateWith(*p2->getBody(), ctx).length(), p2->getBody()->getGeneratedSize(ctx));
+
+		// Contents encoded with an identity encoding, encoded in Base64 by VMime
+		vmime::shared_ptr <vmime::bodyPart> p3 =
+			createBodyPart(text, textPlain, vmime::encoding("base64"), vmime::encoding("8bit"));
+
+		VASSERT_EQ("3", generateWith(*p3->getBody(), ctx).length(), p3->getBody()->getGeneratedSize(ctx));
+	}
+
+	// The size of contents whose length is unknown (0), but which can be
+	// read again, is the actual size
+	void testGetGeneratedSize_UnknownLength() {
+
+		const vmime::generationContext& ctx = vmime::generationContext::getDefaultContext();
+
+		const vmime::string data(10000, 'x');
+
+		vmime::shared_ptr <vmime::bodyPart> p = vmime::make_shared <vmime::bodyPart>();
+		p->getBody()->setContents(
+			vmime::make_shared <vmime::streamContentHandler>(
+				vmime::make_shared <vmime::utility::inputStreamStringAdapter>(data), 0
+			),
+			vmime::mediaType("application", "octet-stream"),
+			vmime::charset("utf-8"),
+			vmime::encoding("base64")
+		);
+
+		VASSERT_EQ("1", generateWith(*p->getBody(), ctx).length(), p->getBody()->getGeneratedSize(ctx));
+	}
+
+	// Input stream which can only be read once, and counts the bytes read
+	class readOnceInputStream : public vmime::utility::inputStream {
+
+	public:
+
+		readOnceInputStream(const vmime::string& data)
+			: m_data(data),
+			  m_pos(0) {
+
+		}
+
+		bool eof() const override {
+
+			return m_pos >= m_data.length();
+		}
+
+		void reset() override {
+
+			// Not supported
+		}
+
+		size_t read(vmime::byte_t* const data, const size_t count) override {
+
+			const size_t n = std::min(count, m_data.length() - m_pos);
+
+			std::copy(m_data.begin() + m_pos, m_data.begin() + m_pos + n, data);
+			m_pos += n;
+
+			return n;
+		}
+
+		size_t skip(const size_t count) override {
+
+			const size_t n = std::min(count, m_data.length() - m_pos);
+
+			m_pos += n;
+
+			return n;
+		}
+
+		size_t getPosition() const {
+
+			return m_pos;
+		}
+
+	private:
+
+		const vmime::string m_data;
+		size_t m_pos;
+	};
+
+	// Contents which can only be read once are not read to compute their
+	// size: it is estimated from their length
+	void testGetGeneratedSize_NotBuffered() {
+
+		const vmime::generationContext& ctx = vmime::generationContext::getDefaultContext();
+
+		const vmime::string text = "Voil\xc3\xa0 un texte.\r\n";
+
+		vmime::shared_ptr <readOnceInputStream> is = vmime::make_shared <readOnceInputStream>(text);
+
+		vmime::shared_ptr <vmime::bodyPart> p = vmime::make_shared <vmime::bodyPart>();
+		p->getBody()->setContents(
+			vmime::make_shared <vmime::streamContentHandler>(is, text.length()),
+			vmime::mediaType("text", "plain"),
+			vmime::charset("utf-8"),
+			vmime::encoding("quoted-printable")
+		);
+
+		const size_t size = p->getBody()->getGeneratedSize(ctx);
+
+		VASSERT_EQ("1", 0, is->getPosition());
+		VASSERT("2", size >= generateWith(*p->getBody(), ctx).length());
+	}
+
+	// The size of a multipart body counts its boundaries, preamble and
+	// epilogue exactly
+	void testGetGeneratedSize_Multipart() {
+
+		vmime::generationContext ctx(vmime::generationContext::getDefaultContext());
+		ctx.setPrologText("This is a multi-part message in MIME format.");
+		ctx.setEpilogText("End of the message.");
+
+		// A boundary of 69 characters, and a random boundary (set by
+		// appendPart()), for one part and for several parts
+		const vmime::string boundaries[] = {
+			"0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvw",
+			""
+		};
+
+		for (const vmime::string& boundary : boundaries) {
+
+			for (int partCount = 1 ; partCount <= 3 ; ++partCount) {
+
+				vmime::message msg;
+
+				msg.getHeader()->ContentType()->setValue(vmime::mediaType("multipart", "mixed"));
+
+				if (!boundary.empty()) {
+					vmime::dynamicCast <vmime::contentTypeField>(msg.getHeader()->ContentType())->setBoundary(boundary);
+				}
+
+				for (int i = 0 ; i < partCount ; ++i) {
+					msg.getBody()->appendPart(
+						createBodyPart("Part " + std::to_string(i) + "\r\n", vmime::mediaType("text", "plain"), vmime::encoding("7bit"))
+					);
+				}
+
+				const std::string label = std::to_string(boundary.length()) + "/" + std::to_string(partCount);
+
+				VASSERT_EQ(label, generateWith(msg, ctx).length(), msg.getGeneratedSize(ctx));
+			}
+		}
+
+		// A body without a part has no Content-Type field: a random boundary
+		// is generated each time, but it always has the same length
+		vmime::body body;
+		body.appendPart(createBodyPart("Part\r\n", vmime::mediaType("text", "plain"), vmime::encoding("7bit")));
+
+		VASSERT_EQ("no part", generateWith(body, ctx).length(), body.getGeneratedSize(ctx));
 	}
 
 	// Any sequence of octets is allowed in binary data (RFC 2045, section 2.9)

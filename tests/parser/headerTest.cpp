@@ -23,6 +23,8 @@
 
 #include "tests/testUtils.hpp"
 
+#include "vmime/contentDispositionField.hpp"
+
 
 VMIME_TEST_SUITE_BEGIN(headerTest)
 
@@ -64,6 +66,7 @@ VMIME_TEST_SUITE_BEGIN(headerTest)
 
 		VMIME_TEST(testParseFromStream)
 		VMIME_TEST(testGenerateLineBreaks)
+		VMIME_TEST(testGetGeneratedSize)
 	VMIME_TEST_LIST_END
 
 
@@ -487,6 +490,39 @@ VMIME_TEST_SUITE_BEGIN(headerTest)
 
 		VASSERT_NO_THROW("5", hdr5.generate(vmime::generationContext::getDefaultContext(), os5));
 		VASSERT("5.folded", oss5.str().find("\r\n ") != std::string::npos);
+	}
+
+	// The size of a header is its actual size: the folding of a field depends
+	// on the position of its value on the line, after the name of the field
+	void testGetGeneratedSize() {
+
+		const vmime::generationContext& ctx = vmime::generationContext::getDefaultContext();
+
+		vmime::header hdr;
+		hdr.getField("Subject")->setValue(
+			vmime::text("a long subject, which is folded at the maximum line length of the generation context, twice or more")
+		);
+		hdr.getField("X-A-Rather-Long-Field-Name")->setValue(
+			vmime::text("a value which would be folded at another place if it started at the beginning of the line")
+		);
+
+		vmime::dynamicCast <vmime::contentDispositionField>(hdr.ContentDisposition())->setFilename(
+			vmime::word("un nom de fichier assez long pour \xc3\xaatre d\xc3\xa9" "coup\xc3\xa9 en sections.pdf", vmime::charset("utf-8"))
+		);
+
+		std::ostringstream oss;
+		vmime::utility::outputStreamAdapter os(oss);
+
+		hdr.generate(ctx, os);
+
+		VASSERT_EQ("1", oss.str().length(), hdr.getGeneratedSize(ctx));
+
+		// As the header is generated, a line break which is not a fold is
+		// refused, as by generate() (see testGenerateLineBreaks())
+		vmime::header hdr2;
+		hdr2.getField("Content-Type")->setValue(vmime::mediaType("text", "plain\nBcc: victim@vmime.org"));
+
+		VASSERT_THROW("2", hdr2.getGeneratedSize(ctx), vmime::exceptions::invalid_argument);
 	}
 
 VMIME_TEST_SUITE_END

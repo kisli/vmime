@@ -59,6 +59,15 @@ VMIME_TEST_SUITE_BEGIN(messageTest)
 		oss << "estimated size (" << genSize << ") >= actual size (" << actualSize << ")";
 
 		VASSERT(oss.str(), genSize >= actualSize);
+
+		// The contents can be read again: the size computed is the actual size
+		// of the message generated with the same context
+		vmime::string generated;
+		vmime::utility::outputStreamStringAdapter os(generated);
+
+		msg->generate(ctx, os);
+
+		VASSERT_EQ("exact", generated.length(), genSize);
 	}
 
 VMIME_TEST_SUITE_END
