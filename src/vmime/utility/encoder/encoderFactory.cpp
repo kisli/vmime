@@ -48,7 +48,8 @@ encoderFactory::encoderFactory() {
 	registerName <eightBitEncoder>("8bit");
 	registerName <binaryEncoder>("binary");
 
-	// Also register some non-standard encoding names
+	// Also register some non-standard encoding names (the identity ones are
+	// also listed in encoding::isIdentity())
 	registerName <sevenBitEncoder>("7-bit");
 	registerName <eightBitEncoder>("8-bit");
 	registerName <eightBitEncoder>("8bits");

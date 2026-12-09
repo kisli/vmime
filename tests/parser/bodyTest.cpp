@@ -33,6 +33,7 @@ VMIME_TEST_SUITE_BEGIN(bodyTest)
 		VMIME_TEST(testGetGeneratedSize_CanonicalLineEndings)
 		VMIME_TEST(testGenerate_Binary)
 		VMIME_TEST(testGenerate_ParsedWithLF)
+		VMIME_TEST(testGenerate_IdentityEncodings)
 	VMIME_TEST_LIST_END
 
 	void testGenerate_Text() {
@@ -214,6 +215,37 @@ VMIME_TEST_SUITE_BEGIN(bodyTest)
 
 		VASSERT("Text", generated.find("\r\n\r\nLine 1\r\nLine 2\r\n--b") != vmime::string::npos);
 		VASSERT("Base64", generated.find("\r\n\r\nQUJD\r\nREVG\r\n--b") != vmime::string::npos);
+	}
+
+	// Contents encoded with an identity encoding, generated with another one
+	// (eg. a part parsed as 7bit, declared as 8bit): the data is copied as
+	// is, and its size takes the conversion of its line endings into account
+	void testGenerate_IdentityEncodings() {
+
+		const vmime::generationContext& ctx = vmime::generationContext::getDefaultContext();
+
+		const vmime::string text = "Gr\xc3\xbc\xc3\x9f" "e\nLine 2\n";
+		const vmime::string expected = "Gr\xc3\xbc\xc3\x9f" "e\r\nLine 2\r\n";
+
+		vmime::shared_ptr <vmime::bodyPart> p1 = createBodyPart(
+			text, vmime::mediaType("text", "plain"), vmime::encoding("8bit"), vmime::encoding("7bit")
+		);
+
+		VASSERT_EQ("1.1", expected, p1->getBody()->generate());
+		VASSERT_EQ("1.2", expected.length(), p1->getBody()->getGeneratedSize(ctx));
+
+		// A part parsed as 7bit, declared as 8bit
+		vmime::bodyPart p2;
+		p2.parse(
+			"Content-Type: text/plain; charset=utf-8\r\n"
+			"Content-Transfer-Encoding: 7bit\r\n"
+			"\r\n" + text
+		);
+
+		p2.getBody()->setEncoding(vmime::encoding("8bit"));
+
+		VASSERT_EQ("2.1", expected, p2.getBody()->generate());
+		VASSERT_EQ("2.2", expected.length(), p2.getBody()->getGeneratedSize(ctx));
 	}
 
 VMIME_TEST_SUITE_END

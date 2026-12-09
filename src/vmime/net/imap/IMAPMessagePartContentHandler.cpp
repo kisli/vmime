@@ -74,47 +74,46 @@ void IMAPMessagePartContentHandler::generate(
 	if (!msg || !part)
 		throw exceptions::message_not_found();
 
-	// Data is already encoded
-	if (isEncoded()) {
+	// No encoding to perform: the data is already encoded with the encoding
+	// specified for the generation, or both are the identity, which leaves
+	// the data as is (eg. data received as 7bit, generated as 8bit)
+	if (m_encoding == enc || (m_encoding.isIdentity() && enc.isIdentity())) {
 
-		// The data is already encoded but the encoding specified for
-		// the generation is different from the current one. We need
-		// to re-encode data: decode from input buffer to temporary
-		// buffer, and then re-encode to output stream...
-		if (m_encoding != enc) {
+		msg->extractImpl(part, os, NULL, 0, -1, IMAPMessage::EXTRACT_BODY);
 
-			// Extract part contents to temporary buffer
-			utility::details::classicOStringStream oss;
-			utility::outputStreamAdapter tmp(oss);
+	// The data is already encoded but the encoding specified for
+	// the generation is different from the current one. We need
+	// to re-encode data: decode from input buffer to temporary
+	// buffer, and then re-encode to output stream...
+	} else if (isEncoded() && !m_encoding.isIdentity()) {
 
-			msg->extractImpl(part, tmp, NULL, 0, -1, IMAPMessage::EXTRACT_BODY);
+		// Extract part contents to temporary buffer
+		utility::details::classicOStringStream oss;
+		utility::outputStreamAdapter tmp(oss);
 
-			// Decode to another temporary buffer
-			utility::inputStreamStringAdapter in(oss.str());
+		msg->extractImpl(part, tmp, NULL, 0, -1, IMAPMessage::EXTRACT_BODY);
 
-			utility::details::classicOStringStream oss2;
-			utility::outputStreamAdapter tmp2(oss2);
+		// Decode to another temporary buffer
+		utility::inputStreamStringAdapter in(oss.str());
 
-			shared_ptr <utility::encoder::encoder> theDecoder = m_encoding.getEncoder();
-			theDecoder->decode(in, tmp2);
+		utility::details::classicOStringStream oss2;
+		utility::outputStreamAdapter tmp2(oss2);
 
-			// Reencode to output stream
-			string str = oss2.str();
-			utility::inputStreamStringAdapter tempIn(str);
+		shared_ptr <utility::encoder::encoder> theDecoder = m_encoding.getEncoder();
+		theDecoder->decode(in, tmp2);
 
-			shared_ptr <utility::encoder::encoder> theEncoder = enc.getEncoder();
-			theEncoder->getProperties()["maxlinelength"] = maxLineLength;
-			theEncoder->getProperties()["text"] = (m_contentType.getType() == mediaTypes::TEXT);
+		// Reencode to output stream
+		string str = oss2.str();
+		utility::inputStreamStringAdapter tempIn(str);
 
-			theEncoder->encode(tempIn, os);
+		shared_ptr <utility::encoder::encoder> theEncoder = enc.getEncoder();
+		theEncoder->getProperties()["maxlinelength"] = maxLineLength;
+		theEncoder->getProperties()["text"] = (m_contentType.getType() == mediaTypes::TEXT);
 
-		// No encoding to perform
-		} else {
+		theEncoder->encode(tempIn, os);
 
-			msg->extractImpl(part, os, NULL, 0, -1, IMAPMessage::EXTRACT_BODY);
-		}
-
-	// Need to encode data before
+	// Need to encode data before (data encoded with an identity encoding is
+	// the decoded data)
 	} else {
 
 		// Extract part contents to temporary buffer

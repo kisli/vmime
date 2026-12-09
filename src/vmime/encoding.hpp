@@ -128,6 +128,15 @@ public:
 	  */
 	shared_ptr <utility::encoder::encoder> getEncoder() const;
 
+	/** Return whether this encoding is the identity: "7bit", "8bit" and
+	  * "binary" all mean that the data has not been transformed, and only
+	  * tell what it contains (RFC 2045, section 6.2). This is also the case
+	  * of the non-standard names accepted for them (eg. "8bits").
+	  *
+	  * @return true if the data is the same, encoded and decoded
+	  */
+	bool isIdentity() const;
+
 private:
 
 	string m_name;
