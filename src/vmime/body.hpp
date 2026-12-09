@@ -302,6 +302,14 @@ private:
 	text getActualPrologText(const generationContext& ctx) const;
 	text getActualEpilogText(const generationContext& ctx) const;
 
+	/** Return the boundary which separates the parts when the body is
+	  * generated: the one of the Content-Type field, if specified, or the
+	  * one found when the body was parsed, or a random one.
+	  *
+	  * @return boundary string
+	  */
+	string getActualBoundary() const;
+
 	void setParentPart(bodyPart* parent);
 
 

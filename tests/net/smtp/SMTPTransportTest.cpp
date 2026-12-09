@@ -2335,9 +2335,9 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		);
 	}
 
-	// The declared size of a message should not be lower than its actual size
-	// (RFC 1870, section 6), even when the contents of a part are copied with
-	// their line endings converted to CRLF
+	// The declared size of a message should not be lower than its actual size,
+	// and ideally equal to it (RFC 1870, section 6), even when the contents of
+	// a part are copied with their line endings converted to CRLF
 	void testSize_NotLowerThanActual() {
 
 		vmime::string body;
@@ -2352,6 +2352,8 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 			"Declared " + std::to_string(sizes.first) + ", actual " + std::to_string(sizes.second),
 			sizes.first >= sizes.second
 		);
+
+		VASSERT_EQ("exact", sizes.second, sizes.first);
 
 		// Attachment encoded in Base64 by VMime, with lines cut
 		vmime::string data;
@@ -2378,6 +2380,8 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 			"Declared " + std::to_string(sizes2.first) + ", actual " + std::to_string(sizes2.second),
 			sizes2.first >= sizes2.second
 		);
+
+		VASSERT_EQ("exact 2", sizes2.second, sizes2.first);
 	}
 
 	// Lines are sent with CRLF (RFC 5321, section 2.3.8), whatever the
