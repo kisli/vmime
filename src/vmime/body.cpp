@@ -641,13 +641,13 @@ size_t body::getGeneratedSize(const generationContext& ctx) {
 		const encoding enc = getEncoding();
 
 		// The contents are copied as is, except for their line endings, which
-		// are converted to CRLF (see generateImpl()): if possible, compute the
-		// actual size, as the declared size of a message should not be lower
-		// than its actual size (RFC 1870, section 6)
+		// are converted to CRLF (see generateImpl()), also between identity
+		// encodings (eg. contents parsed as 7bit, generated as 8bit): if
+		// possible, compute the actual size, as the declared size of a message
+		// should not be lower than its actual size (RFC 1870, section 6)
 		const bool copiedAsIs =
 			enc == m_contents->getEncoding() ||
-			(!m_contents->isEncoded() &&
-			 (enc == encoding(encodingTypes::SEVEN_BIT) || enc == encoding(encodingTypes::EIGHT_BIT)));
+			(enc.isIdentity() && m_contents->getEncoding().isIdentity());
 
 		if (copiedAsIs && enc != encoding(encodingTypes::BINARY) && m_contents->isBuffered()) {
 

@@ -324,6 +324,7 @@ VMIME_TEST_SUITE_BEGIN(IMAPMessageTest)
 		VMIME_TEST(testExtractPart_Root)
 		VMIME_TEST(testPartContents_Extract)
 		VMIME_TEST(testPartContents_ExtractRaw)
+		VMIME_TEST(testPartContents_Generate)
 		VMIME_TEST(testPartName)
 		VMIME_TEST(testPartName_Attachments)
 		VMIME_TEST(testPartSize_Message)
@@ -643,6 +644,33 @@ VMIME_TEST_SUITE_BEGIN(IMAPMessageTest)
 		msg->getBody()->getPartAt(2)->getBody()->getContents()->extractRaw(os);
 
 		VASSERT_EQ("Data", server.getSection(1, "3"), data);
+	}
+
+	static vmime::string generateContents(const vmime::contentHandler& contents, const vmime::encoding& enc) {
+
+		vmime::string data;
+		vmime::utility::outputStreamStringAdapter os(data);
+
+		contents.generate(os, enc);
+
+		return data;
+	}
+
+	// Contents of a part of the parsed message, generated with another
+	// encoding: copied as is between identity encodings (RFC 2045, section
+	// 6.2), otherwise decoded or encoded
+	void testPartContents_Generate() {
+
+		vmime::shared_ptr <vmime::net::folder> folder = openFolder();
+		vmime::shared_ptr <vmime::net::message> netMsg = folder->getMessage(1);
+		vmime::shared_ptr <vmime::message> msg = netMsg->getParsedMessage();
+
+		const vmime::contentHandler& text = *msg->getBody()->getPartAt(0)->getBody()->getContents();
+		const vmime::contentHandler& base64 = *msg->getBody()->getPartAt(2)->getBody()->getContents();
+
+		VASSERT_EQ("7bit to 8bit", "Hello", generateContents(text, vmime::encoding("8bit")));
+		VASSERT_EQ("7bit to base64", "SGVsbG8=", generateContents(text, vmime::encoding("base64")));
+		VASSERT_EQ("base64 to binary", "Hello World!", generateContents(base64, vmime::encoding("binary")));
 	}
 
 	// Name of the parts, from the "name" parameter in the body structure

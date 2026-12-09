@@ -122,6 +122,20 @@ shared_ptr <utility::encoder::encoder> encoding::getEncoder() const {
 }
 
 
+bool encoding::isIdentity() const {
+
+	const string name = utility::stringUtils::toLower(m_name);
+
+	// Including the non-standard names registered in encoderFactory
+	return name == encodingTypes::SEVEN_BIT ||
+	       name == encodingTypes::EIGHT_BIT ||
+	       name == encodingTypes::BINARY ||
+	       name == "7-bit" ||
+	       name == "8-bit" ||
+	       name == "8bits";
+}
+
+
 encoding& encoding::operator=(const encoding& other) {
 
 	copyFrom(other);

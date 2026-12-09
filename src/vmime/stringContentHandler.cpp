@@ -24,6 +24,7 @@
 #include <utility>
 #include "vmime/stringContentHandler.hpp"
 
+#include "vmime/utility/inputStreamByteBufferAdapter.hpp"
 #include "vmime/utility/inputStreamStringAdapter.hpp"
 #include "vmime/utility/outputStreamAdapter.hpp"
 #include "vmime/utility/streamUtils.hpp"
@@ -124,40 +125,45 @@ void stringContentHandler::generate(
 	const size_t maxLineLength
 ) const {
 
-	// Managed data is already encoded
-	if (isEncoded()) {
+	// No encoding to perform: the data is already encoded with the encoding
+	// specified for the generation, or both are the identity, which leaves
+	// the data as is (eg. data encoded as 7bit, generated as 8bit)
+	if (m_encoding == enc || (m_encoding.isIdentity() && enc.isIdentity())) {
 
-		// The data is already encoded but the encoding specified for
-		// the generation is different from the current one. We need
-		// to re-encode data: decode from input buffer to temporary
-		// buffer, and then re-encode to output stream...
-		if (m_encoding != enc) {
+		// Copied in blocks, which the next stream may convert (eg. its line
+		// endings) without a temporary copy of the whole data
+		utility::inputStreamByteBufferAdapter in(
+			reinterpret_cast <const byte_t*>(m_string.data()), m_string.length()
+		);
 
-			shared_ptr <utility::encoder::encoder> theDecoder = m_encoding.getEncoder();
-			shared_ptr <utility::encoder::encoder> theEncoder = enc.getEncoder();
+		utility::bufferedStreamCopy(in, os);
 
-			theEncoder->getProperties()["maxlinelength"] = maxLineLength;
-			theEncoder->getProperties()["text"] = (m_contentType.getType() == mediaTypes::TEXT);
+	// The data is already encoded but the encoding specified for
+	// the generation is different from the current one. We need
+	// to re-encode data: decode from input buffer to temporary
+	// buffer, and then re-encode to output stream...
+	} else if (isEncoded() && !m_encoding.isIdentity()) {
 
-			utility::inputStreamStringAdapter in(m_string);
+		shared_ptr <utility::encoder::encoder> theDecoder = m_encoding.getEncoder();
+		shared_ptr <utility::encoder::encoder> theEncoder = enc.getEncoder();
 
-			utility::details::classicOStringStream oss;
-			utility::outputStreamAdapter tempOut(oss);
+		theEncoder->getProperties()["maxlinelength"] = maxLineLength;
+		theEncoder->getProperties()["text"] = (m_contentType.getType() == mediaTypes::TEXT);
 
-			theDecoder->decode(in, tempOut);
+		utility::inputStreamStringAdapter in(m_string);
 
-			string str = oss.str();
-			utility::inputStreamStringAdapter tempIn(str);
+		utility::details::classicOStringStream oss;
+		utility::outputStreamAdapter tempOut(oss);
 
-			theEncoder->encode(tempIn, os);
+		theDecoder->decode(in, tempOut);
 
-		// No encoding to perform
-		} else {
+		string str = oss.str();
+		utility::inputStreamStringAdapter tempIn(str);
 
-			os.write(m_string.data(), m_string.length());
-		}
+		theEncoder->encode(tempIn, os);
 
-	// Need to encode data before
+	// Need to encode data before (data encoded with an identity encoding is
+	// the decoded data)
 	} else {
 
 		shared_ptr <utility::encoder::encoder> theEncoder = enc.getEncoder();
