@@ -119,9 +119,23 @@ shared_ptr <folder> IMAPStore::getFolder(const folder::path& path) {
 }
 
 
-bool IMAPStore::isValidFolderName(const folder::path::component& /* name */) const {
+bool IMAPStore::isValidFolderName(const folder::path::component& name) const {
 
-	return true;
+	// The hierarchy separator cannot be part of a folder name: it would
+	// split the name, and modified Base64 MUST NOT be used to represent
+	// a printable US-ASCII character (RFC 3501, section 5.1.3). The
+	// separator is known once connected.
+	const char separator = (m_connection ? m_connection->hierarchySeparator() : '\0');
+
+	if (separator == '\0') {
+		return true;
+	}
+
+	try {
+		return name.getConvertedText(charset(charsets::UTF_8)).find(separator) == string::npos;
+	} catch (exceptions::charset_conv_error&) {
+		return false;
+	}
 }
 
 

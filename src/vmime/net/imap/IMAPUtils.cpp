@@ -200,8 +200,11 @@ string IMAPUtils::toModifiedUTF7(
 	// Base64 (with "," instead of "/" and without "=" padding), between
 	// "&" and "-".
 	//
-	// The hierarchy separator is also encoded in modified Base64, so
-	// that it cannot split the name of a folder.
+	// IMAPStore::isValidFolderName() refuses new folder names with the
+	// hierarchy separator, as modified Base64 MUST NOT be used for a
+	// printable character. It is still encoded here, so that the name of
+	// an existing folder, listed by the server with this encoding, is
+	// sent back unchanged.
 
 	// WARNING: This may throw "exceptions::charset_conv_error"
 	const string utf8 = text.getConvertedText(charset(charsets::UTF_8));
@@ -343,6 +346,13 @@ folder::path::component IMAPUtils::fromModifiedUTF7(const string& text) {
 				}
 
 				out += c;
+
+				// '+' represents itself, but in UTF-7 it begins a Base64
+				// sequence, and is written "+-"
+				if (c == '+' && !inB64sequence) {
+					out += '-';
+				}
+
 				break;
 			}
 		}

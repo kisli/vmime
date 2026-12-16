@@ -353,6 +353,16 @@ bool courierMaildirFormat::isSubfolderDirectory(const utility::file& file) {
 }
 
 
+// Test whether 'c' is in the Base64 alphabet used by UTF-7
+static bool isBase64Char(const unsigned char c) {
+
+	return (c >= 'A' && c <= 'Z')
+		|| (c >= 'a' && c <= 'z')
+		|| (c >= '0' && c <= '9')
+		|| c == '+' || c == '/';
+}
+
+
 // static
 string courierMaildirFormat::toModifiedUTF7(const folder::path::component& text) {
 
@@ -397,16 +407,25 @@ string courierMaildirFormat::toModifiedUTF7(const folder::path::component& text)
 
 		const unsigned char c = *it;
 
+		// In UTF-7, a character which is not in the Base64 alphabet also
+		// ends a Base64 sequence (RFC 2152), but here "-" is mandatory
+		if (inB64sequence && c != '-' && !isBase64Char(c)) {
+			out += '-';
+			inB64sequence = false;
+		}
+
 		switch (c) {
 
-			// Beginning of Base64 sequence: replace '+' with '&'
 			case '+': {
 
-				if (!inB64sequence) {
-					inB64sequence = true;
-					out += '&';
+				if (inB64sequence) {
+					out += '+';  // Base64 character
+				} else if (it + 1 != cvt.end() && *(it + 1) == '-') {
+					out += '+';  // "+-" is the UTF-7 encoding of '+'
+					++it;
 				} else {
-					out += '+';
+					out += '&';  // beginning of Base64 sequence
+					inB64sequence = true;
 				}
 
 				break;
@@ -418,33 +437,30 @@ string courierMaildirFormat::toModifiedUTF7(const folder::path::component& text)
 				out += '-';
 				break;
 			}
-			// ',' is used instead of '/' in modified Base64,
-			// and simply UTF7-encoded out of a Base64 sequence
+			// ',' is used instead of '/' in modified Base64, and out of a
+			// Base64 sequence, '/' is encoded as the UTF-16 code unit U+002F
 			case '/': {
 
 				if (inB64sequence) {
 					out += ',';
 				} else {
-					out += "&Lw-";
+					out += "&AC8-";
 				}
 
 				break;
 			}
-			// Encode period (should not happen in a Base64 sequence)
+			// Encode period as the UTF-16 code unit U+002E (never in a
+			// Base64 sequence, which was ended above)
 			case '.': {
 
-				out += "&Lg-";
+				out += "&AC4-";
 				break;
 			}
-			// '&' (0x26) is represented by the two-octet sequence "&-"
+			// '&' is represented by the two-character sequence "&-" (never
+			// in a Base64 sequence, which was ended above)
 			case '&': {
 
-				if (!inB64sequence) {
-					out += "&-";
-				} else {
-					out += '&';
-				}
-
+				out += "&-";
 				break;
 			}
 			default: {
@@ -453,6 +469,10 @@ string courierMaildirFormat::toModifiedUTF7(const folder::path::component& text)
 				break;
 			}
 		}
+	}
+
+	if (inB64sequence) {
+		out += '-';
 	}
 
 	return out;
@@ -467,7 +487,6 @@ folder::path::component courierMaildirFormat::fromModifiedUTF7(const string& tex
 	out.reserve(text.length());
 
 	bool inB64sequence = false;
-	unsigned char prev = 0;
 
 	for (string::const_iterator it = text.begin() ; it != text.end() ; ++it) {
 
@@ -475,28 +494,32 @@ folder::path::component courierMaildirFormat::fromModifiedUTF7(const string& tex
 
 		switch (c) {
 
-			// Start of Base64 sequence
 			case '&': {
 
-				if (!inB64sequence) {
-					inB64sequence = true;
-					out += '+';
+				if (inB64sequence) {
+					out += '&';  // invalid, copied as is
+				} else if (it + 1 != text.end() && *(it + 1) == '-') {
+					out += '&';  // "&-" represents '&'
+					++it;
 				} else {
-					out += '&';
+					out += '+';  // beginning of Base64 sequence
+					inB64sequence = true;
 				}
 
 				break;
 			}
-			// End of Base64 sequence (or "&-" --> "&")
+			// End of Base64 sequence
 			case '-': {
 
-				if (inB64sequence && prev == '&') {
-					out += '&';
-				} else {
-					out += '-';
-				}
-
 				inB64sequence = false;
+				out += '-';
+				break;
+			}
+			// '+' represents itself, but in UTF-7 it begins a Base64
+			// sequence, and is written "+-"
+			case '+': {
+
+				out += (inB64sequence ? "+" : "+-");
 				break;
 			}
 			// ',' is used instead of '/' in modified Base64
@@ -510,10 +533,7 @@ folder::path::component courierMaildirFormat::fromModifiedUTF7(const string& tex
 				out += c;
 				break;
 			}
-
 		}
-
-		prev = c;
 	}
 
 	// Store it as UTF-8 by default
