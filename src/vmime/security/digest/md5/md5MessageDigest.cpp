@@ -20,43 +20,62 @@
 // a combined work based on this library.  Thus, the terms and conditions of
 // the GNU General Public License cover the whole combination.
 //
-//
-// Derived from cryptoapi implementation, originally based on the
-// public domain implementation written by Colin Plumb in 1993.
-//
-// Copyright (C) Cryptoapi developers.
-//
-// Algorithm Copyright:
-//
-//     Copyright (C) 1991-2, RSA Data Security, Inc. Created 1991. All
-//     rights reserved.
-//
-//     License to copy and use this software is granted provided that it
-//     is identified as the "RSA Data Security, Inc. MD5 Message-Digest
-//     Algorithm" in all material mentioning or referencing this software
-//     or this function.
-//
-//     License is also granted to make and use derivative works provided
-//     that such works are identified as "derived from the RSA Data
-//     Security, Inc. MD5 Message-Digest Algorithm" in all material
-//     mentioning or referencing the derived work.
-//
-//     RSA Data Security, Inc. makes no representations concerning either
-//     the merchantability of this software or the suitability of this
-//     software forany particular purpose. It is provided "as is"
-//     without express or implied warranty of any kind.
-//     These notices must be retained in any copies of any part of this
-//     documentation and/or software.
 
 #include "vmime/security/digest/md5/md5MessageDigest.hpp"
 
+#include <algorithm>
 #include <cstring>
+
+
+// MD5 message-digest algorithm, implemented from its description
+// in RFC 1321, section 3.
 
 
 namespace vmime {
 namespace security {
 namespace digest {
 namespace md5 {
+
+
+namespace {
+
+
+// Amount of the left rotation in each step, per round (section 3.4)
+const unsigned int ROTATIONS[4][4] = {
+	{ 7, 12, 17, 22 },
+	{ 5,  9, 14, 20 },
+	{ 4, 11, 16, 23 },
+	{ 6, 10, 15, 21 }
+};
+
+// T[i] = floor(4294967296 * abs(sin(i + 1))), for i = 0..63 (section 3.4)
+const vmime_uint32 T[64] = {
+	0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+	0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+	0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+	0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+	0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+	0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+	0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+	0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+	0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
+	0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+	0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
+	0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+	0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
+	0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+	0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+	0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
+};
+
+
+inline vmime_uint32 rotateLeft(const vmime_uint32 x, const unsigned int n) {
+
+	return (x << n) | (x >> (32 - n));
+}
+
+
+} // namespace
 
 
 md5MessageDigest::md5MessageDigest() {
@@ -73,49 +92,16 @@ void md5MessageDigest::reset() {
 
 void md5MessageDigest::init() {
 
-	m_hash[0] = 0x67452301;
-	m_hash[1] = 0xefcdab89;
-	m_hash[2] = 0x98badcfe;
-	m_hash[3] = 0x10325476;
+	// Initial values of the A, B, C and D buffers (section 3.3)
+	m_state[0] = 0x67452301;
+	m_state[1] = 0xefcdab89;
+	m_state[2] = 0x98badcfe;
+	m_state[3] = 0x10325476;
 
-	m_byteCount = 0;
-	m_finalized = false;
-}
+	m_length = 0;
 
-
-static void copyUint8Array(vmime_uint8* dest, const vmime_uint8* src, size_t count) {
-
-	for ( ; count >= 4 ; count -= 4, dest += 4, src += 4) {
-		dest[0] = src[0];
-		dest[1] = src[1];
-		dest[2] = src[2];
-		dest[3] = src[3];
-	}
-
-	for ( ; count ; --count, ++dest, ++src) {
-		dest[0] = src[0];
-	}
-}
-
-
-static inline vmime_uint32 swapUint32(const vmime_uint32 D) {
-
-	return ((D << 24) | ((D << 8) & 0x00FF0000) | ((D >> 8) & 0x0000FF00) | (D >> 24));
-}
-
-
-static inline void swapUint32Array(vmime_uint32* buf, size_t words) {
-
-	for ( ; words >= 4 ; words -= 4, buf += 4) {
-		buf[0] = swapUint32(buf[0]);
-		buf[1] = swapUint32(buf[1]);
-		buf[2] = swapUint32(buf[2]);
-		buf[3] = swapUint32(buf[3]);
-	}
-
-	for ( ; words ; --words, ++buf) {
-		buf[0] = swapUint32(buf[0]);
-	}
+	std::memset(m_buffer, 0, sizeof(m_buffer));
+	std::memset(m_digest, 0, sizeof(m_digest));
 }
 
 
@@ -131,40 +117,72 @@ void md5MessageDigest::update(const string& s) {
 }
 
 
-void md5MessageDigest::update(const byte_t* data, const size_t offset, const size_t len) {
+void md5MessageDigest::update(const byte_t* buffer, const size_t offset, const size_t len) {
 
-	update(data + offset, len);
+	update(buffer + offset, len);
 }
 
 
-void md5MessageDigest::update(const byte_t* data, const size_t length) {
+void md5MessageDigest::update(const byte_t* buffer, const size_t len) {
 
-	const size_t avail = 64 - (m_byteCount & 0x3f);
-	size_t len = length;
-
-	m_byteCount += len;
-
-	if (avail > len) {
-		copyUint8Array(m_block.b8 + (64 - avail), data, len);
+	if (len == 0) {
 		return;
 	}
 
-	copyUint8Array(m_block.b8 + (64 - avail), data, avail);
-	transformHelper();
+	size_t buffered = static_cast <size_t>(m_length % 64);
+	size_t pos = 0;
 
-	data += avail;
-	len -= avail;
+	m_length += len;
 
-	while (len >= 64) {
+	// Complete the block started by a previous call
+	if (buffered != 0) {
 
-		copyUint8Array(m_block.b8, data, 64);
-		transformHelper();
+		pos = std::min(len, 64 - buffered);
 
-		data += 64;
-		len -= 64;
+		std::memcpy(m_buffer + buffered, buffer, pos);
+
+		if (buffered + pos < 64) {
+			return;
+		}
+
+		processBlock(m_buffer);
 	}
 
-	copyUint8Array(m_block.b8, data, len);
+	// Process complete blocks directly from the input
+	for ( ; len - pos >= 64 ; pos += 64) {
+		processBlock(buffer + pos);
+	}
+
+	// Keep the remaining bytes until the next call
+	std::memcpy(m_buffer, buffer + pos, len - pos);
+}
+
+
+void md5MessageDigest::finalize() {
+
+	// Length of the message in bits, before padding, modulo 2^64 (section 3.2)
+	const vmime_uint64 bitLength = m_length * 8;
+
+	// Pad with a "1" bit followed by "0" bits, so that the length is
+	// congruent to 448 bits (56 bytes), modulo 512 bits (section 3.1)
+	static const byte_t padding[64] = { 0x80 };
+
+	const size_t buffered = static_cast <size_t>(m_length % 64);
+	update(padding, buffered < 56 ? 56 - buffered : 120 - buffered);
+
+	// Append the length, low-order byte first (section 3.2)
+	byte_t lengthBytes[8];
+
+	for (unsigned int i = 0 ; i < 8 ; ++i) {
+		lengthBytes[i] = static_cast <byte_t>(bitLength >> (8 * i));
+	}
+
+	update(lengthBytes, 8);
+
+	// The digest is A, B, C, D, each low-order byte first (section 3.5)
+	for (unsigned int i = 0 ; i < 16 ; ++i) {
+		m_digest[i] = static_cast <byte_t>(m_state[i / 4] >> (8 * (i % 4)));
+	}
 }
 
 
@@ -193,140 +211,72 @@ void md5MessageDigest::finalize(
 }
 
 
-void md5MessageDigest::finalize() {
+void md5MessageDigest::processBlock(const byte_t* block) {
 
-	const long offset = m_byteCount & 0x3f;
+	// Split the 64-byte block into sixteen words, low-order byte first
+	vmime_uint32 x[16];
 
-	vmime_uint8* p = m_block.b8 + offset;
-	long padding = 56 - (offset + 1);
+	for (unsigned int i = 0 ; i < 16 ; ++i) {
 
-	*p++ = 0x80;
-
-	if (padding < 0) {
-
-		memset(p, 0x00, padding + 8);
-		transformHelper();
-		p = m_block.b8;
-		padding = 56;
+		x[i] = static_cast <vmime_uint32>(block[4 * i])
+			| (static_cast <vmime_uint32>(block[4 * i + 1]) << 8)
+			| (static_cast <vmime_uint32>(block[4 * i + 2]) << 16)
+			| (static_cast <vmime_uint32>(block[4 * i + 3]) << 24);
 	}
 
-	memset(p, 0, padding);
+	vmime_uint32 a = m_state[0];
+	vmime_uint32 b = m_state[1];
+	vmime_uint32 c = m_state[2];
+	vmime_uint32 d = m_state[3];
 
-	m_block.b32[14] = static_cast <vmime_uint32>(m_byteCount << 3);
-	m_block.b32[15] = static_cast <vmime_uint32>(m_byteCount >> 29);
+	// Four rounds of 16 steps (section 3.4). After each step, the buffers
+	// rotate: the new value goes to B, and the others shift by one place.
+	for (unsigned int step = 0 ; step < 64 ; ++step) {
 
-#if VMIME_BYTE_ORDER_BIG_ENDIAN
-	swapUint32Array(m_block.b32, (64 - 8) / 4);
-#endif
+		const unsigned int round = step / 16;
 
-	transform();
+		vmime_uint32 f;  // value of the auxiliary function F, G, H or I
+		unsigned int k;  // index of the word of the block
 
-#if VMIME_BYTE_ORDER_BIG_ENDIAN
-	swapUint32Array(m_hash, 4);
-#endif
+		switch (round) {
 
-	m_finalized = true;
-}
+			case 0:
 
+				f = (b & c) | (~b & d);
+				k = step;
+				break;
 
-void md5MessageDigest::transformHelper() {
+			case 1:
 
-#if VMIME_BYTE_ORDER_BIG_ENDIAN
-	swapUint32Array(m_block.b32, 64 / 4);
-#endif
-	transform();
-}
+				f = (b & d) | (c & ~d);
+				k = (5 * step + 1) % 16;
+				break;
 
+			case 2:
 
-void md5MessageDigest::transform() {
+				f = b ^ c ^ d;
+				k = (3 * step + 5) % 16;
+				break;
 
-	const vmime_uint32* const in = m_block.b32;
+			default:
 
-	vmime_uint32 a = m_hash[0];
-	vmime_uint32 b = m_hash[1];
-	vmime_uint32 c = m_hash[2];
-	vmime_uint32 d = m_hash[3];
+				f = c ^ (b | ~d);
+				k = (7 * step) % 16;
+				break;
+		}
 
-#define F1(x, y, z)	(z ^ (x & (y ^ z)))
-#define F2(x, y, z)	F1(z, x, y)
-#define F3(x, y, z)	(x ^ y ^ z)
-#define F4(x, y, z)	(y ^ (x | ~z))
+		const vmime_uint32 newB = b + rotateLeft(a + f + x[k] + T[step], ROTATIONS[round][step % 4]);
 
-#define MD5STEP(f, w, x, y, z, in, s) \
-	(w += f(x, y, z) + in, w = (w<<s | w>>(32-s)) + x)
+		a = d;
+		d = c;
+		c = b;
+		b = newB;
+	}
 
-	MD5STEP(F1, a, b, c, d, in[0] + 0xd76aa478, 7);
-	MD5STEP(F1, d, a, b, c, in[1] + 0xe8c7b756, 12);
-	MD5STEP(F1, c, d, a, b, in[2] + 0x242070db, 17);
-	MD5STEP(F1, b, c, d, a, in[3] + 0xc1bdceee, 22);
-	MD5STEP(F1, a, b, c, d, in[4] + 0xf57c0faf, 7);
-	MD5STEP(F1, d, a, b, c, in[5] + 0x4787c62a, 12);
-	MD5STEP(F1, c, d, a, b, in[6] + 0xa8304613, 17);
-	MD5STEP(F1, b, c, d, a, in[7] + 0xfd469501, 22);
-	MD5STEP(F1, a, b, c, d, in[8] + 0x698098d8, 7);
-	MD5STEP(F1, d, a, b, c, in[9] + 0x8b44f7af, 12);
-	MD5STEP(F1, c, d, a, b, in[10] + 0xffff5bb1, 17);
-	MD5STEP(F1, b, c, d, a, in[11] + 0x895cd7be, 22);
-	MD5STEP(F1, a, b, c, d, in[12] + 0x6b901122, 7);
-	MD5STEP(F1, d, a, b, c, in[13] + 0xfd987193, 12);
-	MD5STEP(F1, c, d, a, b, in[14] + 0xa679438e, 17);
-	MD5STEP(F1, b, c, d, a, in[15] + 0x49b40821, 22);
-
-	MD5STEP(F2, a, b, c, d, in[1] + 0xf61e2562, 5);
-	MD5STEP(F2, d, a, b, c, in[6] + 0xc040b340, 9);
-	MD5STEP(F2, c, d, a, b, in[11] + 0x265e5a51, 14);
-	MD5STEP(F2, b, c, d, a, in[0] + 0xe9b6c7aa, 20);
-	MD5STEP(F2, a, b, c, d, in[5] + 0xd62f105d, 5);
-	MD5STEP(F2, d, a, b, c, in[10] + 0x02441453, 9);
-	MD5STEP(F2, c, d, a, b, in[15] + 0xd8a1e681, 14);
-	MD5STEP(F2, b, c, d, a, in[4] + 0xe7d3fbc8, 20);
-	MD5STEP(F2, a, b, c, d, in[9] + 0x21e1cde6, 5);
-	MD5STEP(F2, d, a, b, c, in[14] + 0xc33707d6, 9);
-	MD5STEP(F2, c, d, a, b, in[3] + 0xf4d50d87, 14);
-	MD5STEP(F2, b, c, d, a, in[8] + 0x455a14ed, 20);
-	MD5STEP(F2, a, b, c, d, in[13] + 0xa9e3e905, 5);
-	MD5STEP(F2, d, a, b, c, in[2] + 0xfcefa3f8, 9);
-	MD5STEP(F2, c, d, a, b, in[7] + 0x676f02d9, 14);
-	MD5STEP(F2, b, c, d, a, in[12] + 0x8d2a4c8a, 20);
-
-	MD5STEP(F3, a, b, c, d, in[5] + 0xfffa3942, 4);
-	MD5STEP(F3, d, a, b, c, in[8] + 0x8771f681, 11);
-	MD5STEP(F3, c, d, a, b, in[11] + 0x6d9d6122, 16);
-	MD5STEP(F3, b, c, d, a, in[14] + 0xfde5380c, 23);
-	MD5STEP(F3, a, b, c, d, in[1] + 0xa4beea44, 4);
-	MD5STEP(F3, d, a, b, c, in[4] + 0x4bdecfa9, 11);
-	MD5STEP(F3, c, d, a, b, in[7] + 0xf6bb4b60, 16);
-	MD5STEP(F3, b, c, d, a, in[10] + 0xbebfbc70, 23);
-	MD5STEP(F3, a, b, c, d, in[13] + 0x289b7ec6, 4);
-	MD5STEP(F3, d, a, b, c, in[0] + 0xeaa127fa, 11);
-	MD5STEP(F3, c, d, a, b, in[3] + 0xd4ef3085, 16);
-	MD5STEP(F3, b, c, d, a, in[6] + 0x04881d05, 23);
-	MD5STEP(F3, a, b, c, d, in[9] + 0xd9d4d039, 4);
-	MD5STEP(F3, d, a, b, c, in[12] + 0xe6db99e5, 11);
-	MD5STEP(F3, c, d, a, b, in[15] + 0x1fa27cf8, 16);
-	MD5STEP(F3, b, c, d, a, in[2] + 0xc4ac5665, 23);
-
-	MD5STEP(F4, a, b, c, d, in[0] + 0xf4292244, 6);
-	MD5STEP(F4, d, a, b, c, in[7] + 0x432aff97, 10);
-	MD5STEP(F4, c, d, a, b, in[14] + 0xab9423a7, 15);
-	MD5STEP(F4, b, c, d, a, in[5] + 0xfc93a039, 21);
-	MD5STEP(F4, a, b, c, d, in[12] + 0x655b59c3, 6);
-	MD5STEP(F4, d, a, b, c, in[3] + 0x8f0ccc92, 10);
-	MD5STEP(F4, c, d, a, b, in[10] + 0xffeff47d, 15);
-	MD5STEP(F4, b, c, d, a, in[1] + 0x85845dd1, 21);
-	MD5STEP(F4, a, b, c, d, in[8] + 0x6fa87e4f, 6);
-	MD5STEP(F4, d, a, b, c, in[15] + 0xfe2ce6e0, 10);
-	MD5STEP(F4, c, d, a, b, in[6] + 0xa3014314, 15);
-	MD5STEP(F4, b, c, d, a, in[13] + 0x4e0811a1, 21);
-	MD5STEP(F4, a, b, c, d, in[4] + 0xf7537e82, 6);
-	MD5STEP(F4, d, a, b, c, in[11] + 0xbd3af235, 10);
-	MD5STEP(F4, c, d, a, b, in[2] + 0x2ad7d2bb, 15);
-	MD5STEP(F4, b, c, d, a, in[9] + 0xeb86d391, 21);
-
-	m_hash[0] += a;
-	m_hash[1] += b;
-	m_hash[2] += c;
-	m_hash[3] += d;
+	m_state[0] += a;
+	m_state[1] += b;
+	m_state[2] += c;
+	m_state[3] += d;
 }
 
 
@@ -338,7 +288,7 @@ size_t md5MessageDigest::getDigestLength() const {
 
 const byte_t* md5MessageDigest::getDigest() const {
 
-	return reinterpret_cast <const byte_t*>(m_hash);
+	return m_digest;
 }
 
 
@@ -346,4 +296,3 @@ const byte_t* md5MessageDigest::getDigest() const {
 } // digest
 } // security
 } // vmime
-

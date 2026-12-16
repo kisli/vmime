@@ -35,6 +35,8 @@
 #include "vmime/utility/details/classicOStringStream.hpp"
 #include "vmime/utility/stringUtils.hpp"
 
+#include "contrib/utf8/utf8.h"
+
 #include <sstream>
 #include <iterator>
 #include <algorithm>
@@ -192,149 +194,93 @@ string IMAPUtils::toModifiedUTF7(
 	const folder::path::component& text
 ) {
 
-	// We will replace the hierarchy separator with an equivalent
-	// UTF-7 sequence, so we compute it here...
-	const char base64alphabet[] =
-		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,=";
-
-	const unsigned int hs = static_cast <unsigned int>(static_cast <unsigned char>(hierarchySeparator));
-
-	string hsUTF7;
-	hsUTF7.resize(3);
-
-	hsUTF7[0] = base64alphabet[0];
-	hsUTF7[1] = base64alphabet[(hs & 0xF0) >> 4];
-	hsUTF7[2] = base64alphabet[(hs & 0x0F) << 2];
-
-	// iconv() is buggy with UTF-8 to UTF-7 conversion, so we do it "by hand".
-	// This code is largely inspired from "imap/utf7.c", in mutt 1.4.
-	// Copyright (C) 2000 Edmund Grimley Evans <edmundo@rano.org>
+	// RFC 3501, section 5.1.3: printable US-ASCII characters (0x20-0x7e)
+	// represent themselves, except "&" which is written "&-". Other
+	// characters are written as UTF-16 code units, encoded in modified
+	// Base64 (with "," instead of "/" and without "=" padding), between
+	// "&" and "-".
+	//
+	// The hierarchy separator is also encoded in modified Base64, so
+	// that it cannot split the name of a folder.
 
 	// WARNING: This may throw "exceptions::charset_conv_error"
-	const string cvt = text.getConvertedText(charset(charsets::UTF_8));
+	const string utf8 = text.getConvertedText(charset(charsets::UTF_8));
 
-	// In the worst case we convert 2 chars to 7 chars.
-	// For example: "\x10&\x10&..." -> "&ABA-&-&ABA-&-...".
+	std::u16string utf16;
+
+	try {
+		utf8::utf8to16(utf8.begin(), utf8.end(), std::back_inserter(utf16));
+	} catch (utf8::exception&) {
+		return "";  // invalid UTF-8
+	}
+
+	static const char modifiedBase64[] =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+
+	const char16_t separator = static_cast <unsigned char>(hierarchySeparator);
+
 	string out;
-	out.reserve((cvt.length() / 2) * 7 + 6);
+	out.reserve(utf8.length() * 2);
 
-	int b = 0, k = 0;
-	bool base64 = false;
+	bool inBase64 = false;
+	vmime_uint32 pendingBits = 0;   // bits not yet written in a Base64 sequence
+	unsigned int pendingCount = 0;  // number of pending bits (0 to 4)
 
-	size_t remaining = cvt.length();
+	for (const char16_t unit : utf16) {
 
-	for (size_t i = 0, len = cvt.length() ; i < len ; ) {
+		const bool printable = (unit >= 0x20 && unit <= 0x7e);
 
-		const unsigned char c = cvt[i];
+		if (printable && unit != separator) {
 
-		// Replace hierarchy separator with an equivalent UTF-7 Base64 sequence
-		if (!base64 && c == hierarchySeparator) {
+			if (inBase64) {
 
-			out += "&" + hsUTF7 + "-";
-
-			++i;
-			--remaining;
-			continue;
-		}
-
-		size_t n = 0;
-		int ch = 0;
-
-		if (c < 0x80) {
-			ch = c, n = 0;
-		} else if (c < 0xc2) {
-			return "";
-		} else if (c < 0xe0) {
-			ch = c & 0x1f, n = 1;
-		} else if (c < 0xf0) {
-			ch = c & 0x0f, n = 2;
-		} else if (c < 0xf8) {
-			ch = c & 0x07, n = 3;
-		} else if (c < 0xfc) {
-			ch = c & 0x03, n = 4;
-		} else if (c < 0xfe) {
-			ch = c & 0x01, n = 5;
-		} else {
-			return "";
-		}
-
-		if (n > remaining) {
-			return "";  // error
-		}
-
-		++i;
-		--remaining;
-
-		for (size_t j = 0 ; j < n ; j++) {
-
-			if ((cvt[i + j] & 0xc0) != 0x80) {
-				return "";  // error
-			}
-
-			ch = (ch << 6) | (cvt[i + j] & 0x3f);
-		}
-
-		if (n > 1 && !(ch >> (n * 5 + 1))) {
-			return "";  // error
-		}
-
-		i += n;
-		remaining -= n;
-
-		if (ch < 0x20 || ch >= 0x7f) {
-
-			if (!base64) {
-				out += '&';
-				base64 = true;
-				b = 0;
-				k = 10;
-			}
-
-			if (ch & ~0xffff) {
-				ch = 0xfffe;
-			}
-
-			out += base64alphabet[b | ch >> k];
-
-			k -= 6;
-
-			for ( ; k >= 0 ; k -= 6) {
-				out += base64alphabet[(ch >> k) & 0x3f];
-			}
-
-			b = (ch << (-k)) & 0x3f;
-			k += 16;
-
-		} else {
-
-			if (base64) {
-
-				if (k > 10) {
-					out += base64alphabet[b];
+				// Write the remaining bits, padded with zero bits
+				if (pendingCount != 0) {
+					out += modifiedBase64[(pendingBits << (6 - pendingCount)) & 0x3f];
 				}
 
 				out += '-';
-				base64 = false;
+				inBase64 = false;
 			}
 
-			out += static_cast <char>(ch);
+			out += static_cast <char>(unit);
 
-			if (ch == '&') {
+			if (unit == '&') {
 				out += '-';
 			}
+
+		} else {
+
+			if (!inBase64) {
+
+				out += '&';
+				inBase64 = true;
+				pendingBits = 0;
+				pendingCount = 0;
+			}
+
+			pendingBits = (pendingBits << 16) | unit;
+			pendingCount += 16;
+
+			while (pendingCount >= 6) {
+				pendingCount -= 6;
+				out += modifiedBase64[(pendingBits >> pendingCount) & 0x3f];
+			}
+
+			pendingBits &= (1u << pendingCount) - 1;
 		}
 	}
 
-	if (base64) {
+	if (inBase64) {
 
-		if (k > 10) {
-			out += base64alphabet[b];
+		if (pendingCount != 0) {
+			out += modifiedBase64[(pendingBits << (6 - pendingCount)) & 0x3f];
 		}
 
 		out += '-';
 	}
 
-	return (out);
+	return out;
 }
 
 
