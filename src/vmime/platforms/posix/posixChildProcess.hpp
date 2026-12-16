@@ -64,12 +64,11 @@ private:
 	shared_ptr <utility::outputStream> m_stdIn;
 	shared_ptr <utility::inputStream> m_stdOut;
 
-	sigset_t m_oldProcMask;
+	sigset_t m_oldSigMask;
 	pid_t m_pid;
-	int m_pipe[2];
 
-	std::vector <string> m_argVector;
-	const char** m_argArray;
+	int m_stdInFd;   // write end of the pipe to the child's stdin, or -1
+	int m_stdOutFd;  // read end of the pipe from the child's stdout, or -1
 };
 
 
