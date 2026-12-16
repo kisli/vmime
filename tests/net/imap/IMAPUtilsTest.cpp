@@ -92,6 +92,19 @@ VMIME_TEST_SUITE_BEGIN(IMAPUtilsTest)
 		VASSERT_EQ("ascii", "plain ascii text", IMAPUtils::toModifiedUTF7('/', FC("plain ascii text")));
 		VASSERT_EQ("special", "!\"#$%*+-;<=>@[]^_`{|}", IMAPUtils::toModifiedUTF7('/', FC("!\"#$%*+-;<=>@[]^_`{|}")));
 
+		VASSERT_EQ("control char", "a&AAk-b", IMAPUtils::toModifiedUTF7('/', FC("a\tb")));
+		VASSERT_EQ("DEL", "&AH8-", IMAPUtils::toModifiedUTF7('/', FC("\x7f")));
+
+		// Characters outside the BMP are encoded as UTF-16 surrogate pairs
+		VASSERT_EQ("surrogate pair", "&2D3eAA-", IMAPUtils::toModifiedUTF7('/', FC("\xf0\x9f\x98\x80")));
+
+		// The hierarchy separator is encoded, also next to other encoded characters
+		VASSERT_EQ("separator 1", "a&AC8-b", IMAPUtils::toModifiedUTF7('/', FC("a/b")));
+		VASSERT_EQ("separator 2", "a&AC4-b", IMAPUtils::toModifiedUTF7('.', FC("a.b")));
+		VASSERT_EQ("separator 3", "&AOkALw-", IMAPUtils::toModifiedUTF7('/', FC("\xc3\xa9/")));
+
+		VASSERT_EQ("invalid UTF-8", "", IMAPUtils::toModifiedUTF7('/', FC("a\xff")));
+
 		#undef FC
 	}
 
