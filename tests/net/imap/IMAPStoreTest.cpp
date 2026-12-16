@@ -76,7 +76,7 @@ public:
 
 		} else if (verb == "LIST") {
 
-			localSend("* LIST (\\Noselect) \"/\" \"\"\r\n");
+			localSend(vmime::string("* LIST (\\Noselect) \"") + hierarchySeparator() + "\" \"\"\r\n");
 			localSend(tag + " OK LIST completed\r\n");
 
 		} else if (verb == "LOGOUT") {
@@ -115,6 +115,11 @@ public:
 	}
 
 protected:
+
+	virtual char hierarchySeparator() const {
+
+		return '/';
+	}
 
 	virtual bool supportsID() const {
 
@@ -159,6 +164,19 @@ protected:
 };
 
 
+/** IMAP test server which uses "." as the hierarchy separator.
+  */
+class dotSeparatorIMAPTestSocket : public IDIMAPTestSocket {
+
+protected:
+
+	char hierarchySeparator() const {
+
+		return '.';
+	}
+};
+
+
 
 VMIME_TEST_SUITE_BEGIN(IMAPStoreTest)
 
@@ -168,6 +186,7 @@ VMIME_TEST_SUITE_BEGIN(IMAPStoreTest)
 		VMIME_TEST(testID_Disabled)
 		VMIME_TEST(testID_NotSupportedByServer)
 		VMIME_TEST(testID_RejectedByServer)
+		VMIME_TEST(testIsValidFolderName)
 	VMIME_TEST_LIST_END
 
 
@@ -298,6 +317,34 @@ VMIME_TEST_SUITE_BEGIN(IMAPStoreTest)
 		VASSERT_EQ("Server ID", 0, store->getServerIdentification().size());
 
 		store->disconnect();
+	}
+
+	void testIsValidFolderName() {
+
+		typedef vmime::net::folder::path::component fpathc;
+
+		vmime::shared_ptr <vmime::net::session> sess = vmime::net::session::create();
+
+		// The hierarchy separator cannot be part of a folder name
+		// (subfolders are created with a path of several components)
+		vmime::shared_ptr <IMAPStore> slashStore = createStore <IDIMAPTestSocket>(sess);
+		slashStore->connect();
+
+		VASSERT_TRUE("slash 1", slashStore->isValidFolderName(fpathc("a")));
+		VASSERT_TRUE("slash 2", slashStore->isValidFolderName(fpathc("a.b")));
+		VASSERT_FALSE("slash 3", slashStore->isValidFolderName(fpathc("a/b")));
+
+		slashStore->disconnect();
+
+		vmime::shared_ptr <IMAPStore> dotStore = createStore <dotSeparatorIMAPTestSocket>(sess);
+		dotStore->connect();
+
+		VASSERT_TRUE("dot 1", dotStore->isValidFolderName(fpathc("a")));
+		VASSERT_TRUE("dot 2", dotStore->isValidFolderName(fpathc("a/b")));
+		VASSERT_FALSE("dot 3", dotStore->isValidFolderName(fpathc("a.b")));
+		VASSERT_FALSE("dot 4", dotStore->isValidFolderName(fpathc("v1.0", vmime::charsets::UTF_8)));
+
+		dotStore->disconnect();
 	}
 
 VMIME_TEST_SUITE_END
