@@ -120,7 +120,12 @@ VMIME_TEST_SUITE_BEGIN(IMAPUtilsTest)
 
 		VASSERT_EQ("escape char", FC("&"), IMAPUtils::fromModifiedUTF7("&-"));
 		VASSERT_EQ("ascii", FC("plain ascii text"), IMAPUtils::fromModifiedUTF7("plain ascii text"));
-		VASSERT_EQ("special", FC("!\"#$%*+;<=>@[]^_`{|}"), IMAPUtils::fromModifiedUTF7("!\"#$%*+-;<=>@[]^_`{|}"));
+		VASSERT_EQ("special", FC("!\"#$%*+-;<=>@[]^_`{|}"), IMAPUtils::fromModifiedUTF7("!\"#$%*+-;<=>@[]^_`{|}"));
+
+		// '+' represents itself
+		VASSERT_EQ("plus 1", FC("C++"), IMAPUtils::fromModifiedUTF7("C++"));
+		VASSERT_EQ("plus 2", FC("a+b"), IMAPUtils::fromModifiedUTF7("a+b"));
+		VASSERT_EQ("plus 3", FC("+\xc3\xa9+"), IMAPUtils::fromModifiedUTF7("+&AOk-+"));
 
 		#undef FC
 	}
