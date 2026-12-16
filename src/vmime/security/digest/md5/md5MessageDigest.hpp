@@ -58,20 +58,12 @@ public:
 protected:
 
 	void init();
-	void transformHelper();
-	void transform();
+	void processBlock(const byte_t* block);
 
-	vmime_uint32 m_hash[4];
-
-	union BlockType {
-		vmime_uint32 b32[16];
-		vmime_uint8 b8[64];
-	};
-
-	size_t m_byteCount;
-	BlockType m_block;
-
-	bool m_finalized;
+	vmime_uint32 m_state[4];  // A, B, C and D buffers
+	vmime_uint64 m_length;    // number of bytes of the message
+	byte_t m_buffer[64];      // bytes of an incomplete block
+	byte_t m_digest[16];
 };
 
 

@@ -42,6 +42,9 @@ VMIME_TEST_SUITE_BEGIN(md5Test)
 		VMIME_TEST(testRFC1321_5)
 		VMIME_TEST(testRFC1321_6)
 		VMIME_TEST(testRFC1321_7)
+		VMIME_TEST(testPaddingBoundaries)
+		VMIME_TEST(testMillionA)
+		VMIME_TEST(testReset)
 		VMIME_TEST(testUpdate1)
 		VMIME_TEST(testUpdate2)
 		VMIME_TEST(testUpdate3)
@@ -122,6 +125,46 @@ VMIME_TEST_SUITE_BEGIN(md5Test)
 		algo->finalize();
 
 		VASSERT_EQ("*", "57edf4a22be3c955ac49da2e2107b67a", algo->getHexDigest());
+	}
+
+	void testPaddingBoundaries() {
+
+		// The padding needs an extra block from 56 bytes, modulo 64
+		const struct {
+			size_t length;
+			const char* digest;
+		} tests[] = {
+			{ 55, "ef1772b6dff9a122358552954ad0df65" },
+			{ 56, "3b0c8ac703f828b04c6c197006d17218" },
+			{ 63, "b06521f39153d618550606be297466d5" },
+			{ 64, "014842d480b571495a4a0363793f7367" },
+			{ 65, "c743a45e0d2e6a95cb859adae0248435" },
+		};
+
+		for (const auto& test : tests) {
+
+			INIT_DIGEST(algo, "md5");
+
+			algo->update(vmime::string(test.length, 'a'));
+			algo->finalize();
+
+			VASSERT_EQ(std::to_string(test.length), test.digest, algo->getHexDigest());
+		}
+	}
+
+	void testMillionA() {
+
+		INIT_DIGEST(algo, "md5");
+
+		const vmime::string chunk(1000, 'a');
+
+		for (int i = 0 ; i < 1000 ; ++i) {
+			algo->update(chunk);
+		}
+
+		algo->finalize();
+
+		VASSERT_EQ("*", "7707d6ae4e027c70eea2a935c2296f21", algo->getHexDigest());
 	}
 
 	void testReset() {
