@@ -128,9 +128,24 @@ protected:
 
 	void writeImpl(const byte_t* const data, const size_t count) {
 
-		if (::write(m_desc, data, count) == -1) {
-			const string errorMsg = getPosixErrorMessage(errno);
-			throw exceptions::system_error(errorMsg);
+		// write() may write only part of the data, if it is interrupted
+		// by a signal
+		size_t written = 0;
+
+		while (written < count) {
+
+			const ssize_t n = ::write(m_desc, data + written, count - written);
+
+			if (n == -1) {
+
+				if (errno == EINTR) {
+					continue;
+				}
+
+				throw exceptions::system_error(getPosixErrorMessage(errno));
+			}
+
+			written += static_cast <size_t>(n);
 		}
 	}
 
