@@ -211,6 +211,8 @@ void sendmailTransport::internalSend(
 
 	// TODO: remove 'Bcc:' field from message header
 
+	// If the copy fails, 'proc' kills sendmail when it is destroyed,
+	// before closing its standard input, so that nothing is sent
 	utility::bufferedStreamCopy(is, fos, size, progress);
 
 	// Wait for sendmail to exit

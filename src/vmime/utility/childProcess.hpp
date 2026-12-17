@@ -37,6 +37,11 @@ namespace utility {
 
 /** Spawn a process and redirect its standard input
   * and/or standard output.
+  *
+  * If the object is destroyed while the process is running (that is,
+  * if waitForFinish() was not called), the process is killed before
+  * its standard input is closed, so that it cannot take end-of-file as
+  * the normal end of its input.
   */
 class VMIME_EXPORT childProcess : public object {
 

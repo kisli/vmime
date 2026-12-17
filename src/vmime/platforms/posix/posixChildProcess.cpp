@@ -337,6 +337,20 @@ posixChildProcess::posixChildProcess(const utility::file::path& path)
 
 posixChildProcess::~posixChildProcess() {
 
+	// If the process is still running (eg. an exception was thrown while
+	// writing to its standard input), kill it before closing the pipes:
+	// otherwise, it would read end-of-file as the normal end of its input
+	// (sendmail would send a truncated message). SIGKILL cannot be caught,
+	// so the process cannot read end-of-file after the signal.
+	if (m_pid != -1) {
+
+		::kill(m_pid, SIGKILL);
+
+		while (::waitpid(m_pid, NULL, 0) == -1 && errno == EINTR) {
+			;
+		}
+	}
+
 	if (m_stdInFd != -1) {
 		::close(m_stdInFd);
 	}
