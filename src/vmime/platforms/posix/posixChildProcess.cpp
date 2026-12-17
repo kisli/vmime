@@ -108,6 +108,58 @@ static string getPosixErrorMessage(const int num) {
 }
 
 
+// Writing to a pipe whose read end is closed (eg. the child process has
+// exited) raises SIGPIPE, which terminates the program by default. This
+// blocks SIGPIPE in the calling thread while it exists, so that write()
+// only fails with EPIPE, without changing the signal disposition of the
+// whole program.
+
+class posixSigPipeBlocker {
+
+public:
+
+	posixSigPipeBlocker() {
+
+		sigemptyset(&m_sigPipeSet);
+		sigaddset(&m_sigPipeSet, SIGPIPE);
+
+		pthread_sigmask(SIG_BLOCK, &m_sigPipeSet, &m_oldSigMask);
+
+		m_wasPending = isPending();
+	}
+
+	~posixSigPipeBlocker() {
+
+		pthread_sigmask(SIG_SETMASK, &m_oldSigMask, NULL);
+	}
+
+	// Discard the SIGPIPE raised by a write() which failed with EPIPE
+	// (unless one was already pending, to be delivered as usual)
+	void discardSignal() {
+
+		if (!m_wasPending && isPending()) {
+
+			int sig;
+			sigwait(&m_sigPipeSet, &sig);
+		}
+	}
+
+private:
+
+	static bool isPending() {
+
+		sigset_t pending;
+		sigemptyset(&pending);
+
+		return sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1;
+	}
+
+	sigset_t m_sigPipeSet;
+	sigset_t m_oldSigMask;
+	bool m_wasPending;
+};
+
+
 // Output stream adapter for POSIX pipe
 
 class outputStreamPosixPipeAdapter : public utility::outputStream {
@@ -128,6 +180,8 @@ protected:
 
 	void writeImpl(const byte_t* const data, const size_t count) {
 
+		posixSigPipeBlocker sigPipeBlocker;
+
 		// write() may write only part of the data, if it is interrupted
 		// by a signal
 		size_t written = 0;
@@ -138,11 +192,15 @@ protected:
 
 			if (n == -1) {
 
-				if (errno == EINTR) {
+				const int error = errno;
+
+				if (error == EINTR) {
 					continue;
+				} else if (error == EPIPE) {
+					sigPipeBlocker.discardSignal();
 				}
 
-				throw exceptions::system_error(getPosixErrorMessage(errno));
+				throw exceptions::system_error(getPosixErrorMessage(error));
 			}
 
 			written += static_cast <size_t>(n);

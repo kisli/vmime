@@ -49,6 +49,7 @@ VMIME_TEST_SUITE_BEGIN(posixChildProcessTest)
 		VMIME_TEST(testExecFailure)
 		VMIME_TEST(testWaitWithoutStart)
 		VMIME_TEST(testDestroyWhileRunning)
+		VMIME_TEST(testWriteAfterStdInClosed)
 	VMIME_TEST_LIST_END
 
 
@@ -277,6 +278,44 @@ VMIME_TEST_SUITE_BEGIN(posixChildProcessTest)
 		VASSERT_EQ("waited for", -1, killResult);
 		VASSERT_EQ("waited for (errno)", ESRCH, killError);
 		VASSERT_FALSE("end-of-file read", eofRead);
+	}
+
+	void testWriteAfterStdInClosed() {
+
+		vmime::shared_ptr <vmime::utility::childProcess> proc = createProcess("/bin/sh");
+
+		// The process closes its standard input without reading it, as
+		// a sendmail program which fails to connect to its relay
+		proc->start(
+			shellArgs("exec 0<&-; echo closed"),
+			vmime::utility::childProcess::FLAG_REDIRECT_STDIN |
+			vmime::utility::childProcess::FLAG_REDIRECT_STDOUT
+		);
+
+		VASSERT_EQ("closed", "closed", readLine(*proc->getStdOut()));
+
+		// Writing fails with an exception, instead of raising SIGPIPE,
+		// which would terminate the test program
+		const vmime::string data = "data";
+
+		VASSERT_THROW(
+			"write",
+			proc->getStdIn()->write(data.data(), data.length()),
+			vmime::exceptions::system_error
+		);
+
+		// No SIGPIPE is left pending, and the signal mask is restored
+		sigset_t pending, mask;
+		sigemptyset(&pending);
+		sigemptyset(&mask);
+
+		sigpending(&pending);
+		pthread_sigmask(SIG_SETMASK, NULL, &mask);
+
+		VASSERT_FALSE("SIGPIPE pending", sigismember(&pending, SIGPIPE) == 1);
+		VASSERT_FALSE("SIGPIPE blocked", sigismember(&mask, SIGPIPE) == 1);
+
+		VASSERT_NO_THROW("wait", proc->waitForFinish());
 	}
 
 VMIME_TEST_SUITE_END

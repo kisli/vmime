@@ -41,6 +41,7 @@ VMIME_TEST_SUITE_BEGIN(sendmailTransportTest)
 	VMIME_TEST_LIST_BEGIN
 		VMIME_TEST(testSend)
 		VMIME_TEST(testSend_InputError)
+		VMIME_TEST(testSend_ExitWithoutReading)
 	VMIME_TEST_LIST_END
 
 
@@ -52,15 +53,10 @@ VMIME_TEST_SUITE_BEGIN(sendmailTransportTest)
 		m_dir = dir;
 
 		// Fake sendmail: it "sends" the message once it has read all of it
-		std::ofstream script(path("sendmail").c_str());
-
-		script << "#!/bin/sh\n"
-		       << "printf '%s\\n' \"$@\" > '" << path("args") << "'\n"
-		       << "cat > '" << path("data") << "' && touch '" << path("sent") << "'\n";
-
-		script.close();
-
-		VASSERT("chmod", ::chmod(path("sendmail").c_str(), 0700) == 0);
+		writeScript(
+			"printf '%s\\n' \"$@\" > '" + path("args") + "'\n"
+			"cat > '" + path("data") + "' && touch '" + path("sent") + "'\n"
+		);
 	}
 
 	void tearDown() {
@@ -104,9 +100,44 @@ VMIME_TEST_SUITE_BEGIN(sendmailTransportTest)
 		VASSERT_FALSE("sent", fileExists("sent"));
 	}
 
+	void testSend_ExitWithoutReading() {
+
+		// As a sendmail program which fails to connect to its relay
+		writeScript("exit 75\n");
+
+		vmime::shared_ptr <vmime::net::transport> tr = createTransport();
+
+		// More data than a pipe can hold, so that writing fails
+		const vmime::string data = "Subject: test\r\n\r\n" + vmime::string(1024 * 1024, 'a');
+		vmime::utility::inputStreamStringAdapter is(data);
+
+		// An exception is thrown, instead of SIGPIPE terminating the
+		// program, with the exit status of sendmail
+		try {
+
+			tr->send(expeditor(), recipients(), is, data.length());
+			VASSERT("Exception expected", false);
+
+		} catch (vmime::exceptions::command_error& e) {
+
+			VASSERT_NOT_NULL("other", e.other());
+			VASSERT_EQ("other", "Process exited with status 75", vmime::string(e.other()->what()));
+		}
+	}
+
 private:
 
 	vmime::string m_dir;
+
+
+	void writeScript(const vmime::string& body) {
+
+		std::ofstream script(path("sendmail").c_str());
+		script << "#!/bin/sh\n" << body;
+		script.close();
+
+		VASSERT("chmod", ::chmod(path("sendmail").c_str(), 0700) == 0);
+	}
 
 
 	static vmime::mailbox expeditor() {
