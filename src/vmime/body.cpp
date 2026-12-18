@@ -867,13 +867,19 @@ void body::copyFrom(const component& other) {
 	m_prologText = bdy.m_prologText;
 	m_epilogText = bdy.m_epilogText;
 
+	// The boundary found when the body was parsed (eg. guessed, if the
+	// Content-Type field has no "boundary" parameter), so that the copy
+	// generates the same data
+	m_boundary = bdy.m_boundary;
+
 	m_contents = bdy.m_contents;
 
 	removeAllParts();
 
 	for (size_t p = 0 ; p < bdy.getPartCount() ; ++p) {
 
-		shared_ptr <bodyPart> part = m_part->createChildPart();
+		// The body may have no parent part (eg. a clone)
+		shared_ptr <bodyPart> part = m_part ? m_part->createChildPart() : make_shared <bodyPart>();
 
 		part->copyFrom(*bdy.getPartAt(p));
 

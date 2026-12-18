@@ -66,6 +66,7 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 		VMIME_TEST(testParseGuessBoundaryWithTransportPadding)
 		VMIME_TEST(testParseGuessBoundaryLongTransportPadding)
 		VMIME_TEST(testParseGuessBoundaryAtEnd)
+		VMIME_TEST(testCopyGuessedBoundary)
 		VMIME_TEST(testParseMissingLastBoundary)
 		VMIME_TEST(testPrologEpilog)
 		VMIME_TEST(testPrologEncoding)
@@ -394,6 +395,35 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 
 		VASSERT_EQ("count", 1, p.getBody()->getPartCount());
 		VASSERT_NEQ("boundary", vmime::string::npos, p.generate().find("\r\n--A\r\n"));
+	}
+
+	// A copy of a body generates the same data, with the boundary which was
+	// guessed when the body was parsed
+	void testCopyGuessedBoundary() {
+
+		vmime::bodyPart p;
+		p.parse(
+			"Content-Type: multipart/mixed\r\n"
+			"\r\n"
+			"--UNKNOWN-BOUNDARY\r\nContent-Type: text/plain\r\n\r\nBODY1\r\n"
+			"--UNKNOWN-BOUNDARY\r\nContent-Type: text/plain\r\n\r\nBODY2\r\n"
+			"--UNKNOWN-BOUNDARY--\r\n"
+		);
+
+		const vmime::string generated = p.generate();
+
+		VASSERT_NEQ("boundary", vmime::string::npos, generated.find("\r\n--UNKNOWN-BOUNDARY\r\n"));
+
+		vmime::bodyPart copy;
+		copy.copyFrom(p);
+
+		VASSERT_EQ("copy", generated, copy.generate());
+
+		// Body without a parent part
+		vmime::shared_ptr <vmime::body> clone = vmime::dynamicCast <vmime::body>(p.getBody()->clone());
+
+		VASSERT_EQ("clone.count", 2, clone->getPartCount());
+		VASSERT_EQ("clone", p.getBody()->generate(), clone->generate());
 	}
 
 	void testParseHeaderDoesNotReadBody() {
