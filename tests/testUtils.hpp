@@ -436,6 +436,32 @@ private:
 };
 
 
+/** Input stream which can only be read once (eg. from a socket).
+  */
+class readOnceInputStream : public vmime::utility::inputStream {
+
+public:
+
+	readOnceInputStream(const vmime::string& data);
+
+	bool eof() const;
+	void reset();
+	size_t read(vmime::byte_t* const data, const size_t count);
+	size_t skip(const size_t count);
+
+	/** Returns the number of bytes read (or skipped).
+	  *
+	  * @return number of bytes read
+	  */
+	size_t getPosition() const;
+
+private:
+
+	const vmime::string m_data;
+	size_t m_pos;
+};
+
+
 /** Output stream which fails when data is written to it
   * (eg. disk full).
   */

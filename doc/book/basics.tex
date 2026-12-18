@@ -575,7 +575,7 @@ performed. See \ref{section_charsets} to know more about conversion between
 charsets.}
 
 
-\subsection{Creating content handlers} % -------------------------------------
+\subsection{Creating content handlers\label{section_content_handlers}} % -----
 
 When you are building a message, you may need to instantiate content handlers
 if you want to set the contents of a body part. The following code snippet
@@ -605,15 +605,20 @@ if (!*fileStream) {
    // handle error
 }
 
+// Get the length of the file
+fileStream->seekg(0, std::ios::end);
+const size_t length = static_cast <size_t>(fileStream->tellg());
+fileStream->seekg(0, std::ios::beg);
+
 vmime::shared_ptr <vmime::utility::inputStream> dataStream =
    vmime::make_shared <vmime::utility::inputStreamPointerAdapter>(fileStream);
 
    // NOTE: 'fileStream' will be automatically deleted
    // when 'dataStream' is deleted
 
-// Create a new content handler
+// Create a new content handler, with the length of the data
 vmime::shared_ptr <vmime::contentHandler> data =
-   vmime::make_shared <vmime::streamContentHandler>(dataStream, 0);
+   vmime::make_shared <vmime::streamContentHandler>(dataStream, length);
 
 // Now create the attachment
 vmime::shared_ptr <vmime::attachment> att = vmime::make_shared <vmime::defaultAttachment>(
@@ -623,6 +628,14 @@ vmime::shared_ptr <vmime::attachment> att = vmime::make_shared <vmime::defaultAt
    /* filename */        vmime::word("paris.jpg")
 );
 \end{lstlisting}
+
+The file stream above can be read again (it is a
+{\vcode vmime::utility::seekableInputStream}), so the message can be generated,
+or sent, several times. Data which can only be read once, like data received
+from a socket, can only be used once: give its length, so that VMime can tell
+when it has already been read ({\vcode contentHandler::isConsumed()}).
+Generating it again then throws {\vcode vmime::exceptions::illegal\_state},
+whereas data whose length is not known (0) would be generated as empty.
 
 You will see later that the {\vcode vmime::fileAttachment} class already
 encapsulates all the mechanics to create an attachment from a file.

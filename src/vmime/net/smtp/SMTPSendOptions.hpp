@@ -113,12 +113,17 @@ public:
 	  * sent with the BODY=8BITMIME parameter (RFC 6152), and the 8BITMIME
 	  * extension must be supported by the server.
 	  *
-	  * VMime detects by itself the parts declared as 8-bit in a message
-	  * object. Otherwise, the data is checked while it is sent, and an
-	  * SMTPUndeclared8bitDataException is thrown if it contains 8-bit
-	  * data: the message is not sent, and you have to send it again with
-	  * this option. This is the case for raw message data which contains
-	  * 8-bit data.
+	  * This is needed when sending raw message data which contains 8-bit
+	  * data: VMime does not parse it, and checks it while it is sent. If it
+	  * contains 8-bit data, an SMTPUndeclared8bitDataException is thrown:
+	  * the message is not sent, and you have to send it again with this
+	  * option.
+	  *
+	  * When sending a message object, VMime detects 8-bit data by itself,
+	  * before anything is sent. This option is then only needed to send as
+	  * is the parts declared as 7bit which contain 8-bit data, and which
+	  * cannot be declared as 8bit (see setConvertParts()): otherwise, an
+	  * SMTPUndeclared8bitDataException is thrown before anything is sent.
 	  *
 	  * @param eightBit true if the message contains 8-bit data, false
 	  * otherwise (default)
@@ -132,17 +137,22 @@ public:
 	bool is8bitMessage() const;
 
 	/** Set whether the message contains binary data, ie. NUL, or lines
-	  * longer than 998 octets (RFC 2045, section 2.9). If so, the message is
+	  * longer than 998 bytes (RFC 2045, section 2.9). If so, the message is
 	  * sent with the BODY=BINARYMIME parameter (RFC 3030), and the BINARYMIME
 	  * and CHUNKING extensions must be supported by the server. The message
 	  * data is then sent as is, without converting its line endings.
 	  *
-	  * VMime detects by itself the parts declared as binary in a message
-	  * object. Otherwise, the data is checked while it is sent, and an
-	  * SMTPUndeclaredBinaryDataException is thrown if it contains binary
-	  * data: the message is not sent, and you have to send it again with
-	  * this option. This is the case for raw message data which contains
-	  * binary data.
+	  * This is needed when sending raw message data which contains binary
+	  * data: VMime does not parse it, and checks it while it is sent. If it
+	  * contains binary data, an SMTPUndeclaredBinaryDataException is thrown:
+	  * the message is not sent, and you have to send it again with this
+	  * option.
+	  *
+	  * When sending a message object, VMime detects binary data by itself,
+	  * before anything is sent, except in contents which can only be read
+	  * once (see contentHandler::isBuffered()), which are not read before
+	  * they are sent. With this option, the parts of a message object are
+	  * sent as is, without being converted (see setConvertParts()).
 	  *
 	  * @param binary true if the message contains binary data, false
 	  * otherwise (default)
@@ -157,21 +167,42 @@ public:
 
 	/** Set whether the parts of a message object which cannot be sent as
 	  * is may be converted, so that the message can be sent anyway (the
-	  * message object itself is not modified):
+	  * message object itself is not modified: a copy of it is sent, which
+	  * shares the data of its parts):
 	  *
 	  * - the parts declared as binary, if the server does not support the
 	  *   BINARYMIME extension (RFC 3030, section 3), are encoded in Base64,
 	  *   which keeps their data as is;
 	  * - the parts declared as 7bit or 8bit which contain binary data (NUL,
-	  *   or lines longer than 998 octets), which is not valid (RFC 2045,
+	  *   or lines longer than 998 bytes), which is not valid (RFC 2045,
 	  *   sections 2.7 and 2.8), are encoded in Quoted-Printable (text) or
 	  *   Base64;
+	  * - the parts declared as 7bit which contain 8-bit data, as sent by
+	  *   some old mailers, are declared as 8bit (RFC 2045, section 6.2),
+	  *   and so are the multiparts which contain them, if they are declared
+	  *   as 7bit (RFC 2045, section 6.4), except message/partial and
+	  *   message/external-body parts, which must be declared as 7bit
+	  *   (RFC 2046, sections 5.2.2 and 5.2.3);
 	  * - the parts which contain 8-bit data, if the server does not support
 	  *   the 8BITMIME extension (RFC 6152, section 3), are encoded in
-	  *   Quoted-Printable (text) or Base64.
+	  *   Quoted-Printable (text) or Base64;
+	  * - the parts encoded in Quoted-Printable or Base64 whose data is not
+	  *   valid (8-bit data, or lines longer than 998 bytes: RFC 2045,
+	  *   sections 6.7 and 6.8) are decoded, then encoded again.
 	  *
-	  * If the conversion is disabled, an exception is thrown instead. Raw
-	  * message data is never converted.
+	  * The parts of a multipart/signed are never converted, as the signature
+	  * would not be valid anymore (RFC 1847, section 2.1).
+	  *
+	  * Contents which can only be read once (see contentHandler::isBuffered())
+	  * are not read before they are sent. If they are declared as 7bit or
+	  * 8bit, they may contain 8-bit data: the message is declared as 8-bit if
+	  * the server supports 8BITMIME, and otherwise they are encoded as above.
+	  * Their binary data is only found while it is sent.
+	  *
+	  * If the conversion is disabled, or not possible, an exception is thrown
+	  * instead, before anything is sent, unless the message is declared
+	  * accordingly with set8bitMessage() or setBinaryMessage(), and the server
+	  * supports it. Raw message data is never converted.
 	  *
 	  * @param convert true if parts may be converted (default), false
 	  * otherwise

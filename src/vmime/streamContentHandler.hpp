@@ -103,6 +103,15 @@ public:
 
 	bool isBuffered() const;
 
+	/** Indicates whether the stream can only be read once, and has already
+	  * been read: it is at its end, whereas its length is not 0. Contents
+	  * whose length is not known (0) are never seen as already read.
+	  *
+	  * @return true if the stream has already been read and cannot be read
+	  * again, or false otherwise
+	  */
+	bool isConsumed() const;
+
 	void setContentTypeHint(const mediaType& type);
 	mediaType getContentTypeHint() const;
 

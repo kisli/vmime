@@ -355,6 +355,53 @@ size_t failingInputStream::skip(const size_t count) {
 }
 
 
+// readOnceInputStream
+
+readOnceInputStream::readOnceInputStream(const vmime::string& data)
+	: m_data(data),
+	  m_pos(0) {
+
+}
+
+
+bool readOnceInputStream::eof() const {
+
+	return m_pos >= m_data.length();
+}
+
+
+void readOnceInputStream::reset() {
+
+	// Cannot be read again
+}
+
+
+size_t readOnceInputStream::read(vmime::byte_t* const data, const size_t count) {
+
+	const size_t n = std::min(count, m_data.length() - m_pos);
+
+	std::copy(m_data.begin() + m_pos, m_data.begin() + m_pos + n, data);
+	m_pos += n;
+
+	return n;
+}
+
+
+size_t readOnceInputStream::skip(const size_t count) {
+
+	const size_t n = std::min(count, m_data.length() - m_pos);
+	m_pos += n;
+
+	return n;
+}
+
+
+size_t readOnceInputStream::getPosition() const {
+
+	return m_pos;
+}
+
+
 // failingOutputStream
 
 void failingOutputStream::flush() {

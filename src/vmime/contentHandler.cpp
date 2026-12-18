@@ -36,4 +36,10 @@ contentHandler::~contentHandler() {
 }
 
 
+bool contentHandler::isConsumed() const {
+
+	return false;
+}
+
+
 } // vmime

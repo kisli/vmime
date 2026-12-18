@@ -39,6 +39,9 @@ VMIME_TEST_SUITE_BEGIN(streamContentHandlerTest)
 		VMIME_TEST(testGenerate)
 		VMIME_TEST(testGenerate_Encoded)
 		VMIME_TEST(testGenerate_IdentityEncodings)
+		VMIME_TEST(testIsConsumed_Buffered)
+		VMIME_TEST(testIsConsumed_ReadOnce)
+		VMIME_TEST(testIsConsumed_UnknownLength)
 	VMIME_TEST_LIST_END
 
 
@@ -252,6 +255,75 @@ VMIME_TEST_SUITE_BEGIN(streamContentHandlerTest)
 		cthQP.generate(osa3, vmime::encoding("8bit"));
 
 		VASSERT_EQ("quoted-printable to 8bit", "foo\x12\x34\x56" "bar", oss3.str());
+	}
+
+	// Data which can be read again is never consumed
+	void testIsConsumed_Buffered() {
+
+		const vmime::string data("Test Data");
+
+		vmime::streamContentHandler cth(
+			vmime::make_shared <vmime::utility::inputStreamStringAdapter>(data), data.length()
+		);
+
+		VASSERT_TRUE("Buffered", cth.isBuffered());
+		VASSERT_FALSE("Before", cth.isConsumed());
+
+		std::ostringstream oss;
+		vmime::utility::outputStreamAdapter osa(oss);
+
+		cth.extract(osa);
+		cth.extract(osa);
+
+		VASSERT_FALSE("After", cth.isConsumed());
+		VASSERT_EQ("Data", data + data, oss.str());
+	}
+
+	// Data which can only be read once cannot be generated nor extracted
+	// again: it would give no data, without any error
+	void testIsConsumed_ReadOnce() {
+
+		const vmime::string data("Test Data");
+
+		vmime::shared_ptr <readOnceInputStream> is = vmime::make_shared <readOnceInputStream>(data);
+		vmime::streamContentHandler cth(is, data.length());
+
+		VASSERT_FALSE("Buffered", cth.isBuffered());
+		VASSERT_FALSE("Before", cth.isConsumed());
+
+		std::ostringstream oss;
+		vmime::utility::outputStreamAdapter osa(oss);
+
+		cth.extract(osa);
+
+		VASSERT_EQ("Data", data, oss.str());
+		VASSERT_TRUE("After", cth.isConsumed());
+
+		// Copies share the stream
+		VASSERT_TRUE("Clone", cth.clone()->isConsumed());
+
+		VASSERT_THROW("extract", cth.extract(osa), vmime::exceptions::illegal_state);
+		VASSERT_THROW("extractRaw", cth.extractRaw(osa), vmime::exceptions::illegal_state);
+		VASSERT_THROW("generate", cth.generate(osa, vmime::encoding("base64")), vmime::exceptions::illegal_state);
+		VASSERT_EQ("No more data", data, oss.str());
+	}
+
+	// Data whose length is not known (0) is never seen as consumed, as it
+	// may be empty
+	void testIsConsumed_UnknownLength() {
+
+		const vmime::string data("Test Data");
+
+		vmime::streamContentHandler cth(vmime::make_shared <readOnceInputStream>(data), 0);
+
+		std::ostringstream oss;
+		vmime::utility::outputStreamAdapter osa(oss);
+
+		cth.extract(osa);
+
+		VASSERT_FALSE("After", cth.isConsumed());
+		VASSERT_NO_THROW("extract", cth.extract(osa));
+		VASSERT_EQ("Data", data, oss.str());
 	}
 
 VMIME_TEST_SUITE_END

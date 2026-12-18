@@ -149,7 +149,9 @@ public:
 
 
 /** SMTP error: RFC-6531 SMTPUTF8 extension is not supported by the server,
-  * whereas it is needed to send a message with non-ASCII addresses.
+  * whereas it is needed to send an internationalized message: non-ASCII
+  * addresses, or other header fields which contain 8-bit data (RFC 6531,
+  * sections 3.4 and 3.6).
   * A server which does not announce 8BITMIME along with SMTPUTF8 does not
   * support it either (RFC 6531, section 3.1).
   */
@@ -197,10 +199,17 @@ public:
 
 
 /** SMTP error: the message contains binary data (NUL, or lines longer than
-  * 998 octets), but it was not sent with the BODY=BINARYMIME parameter
-  * (RFC 3030), as VMime could not know it in advance. The message has not
-  * been sent: send it again, telling that it contains binary data with
-  * SMTPSendOptions::setBinaryMessage().
+  * 998 bytes), which is not declared.
+  *
+  * In raw message data, or in contents of a message object which can only
+  * be read once, it is found while the message is sent, as it was not sent
+  * with the BODY=BINARYMIME parameter (RFC 3030). In the other parts of a
+  * message object, it is found before anything is sent, if they cannot be
+  * converted (see SMTPSendOptions::setConvertParts()).
+  *
+  * The message has not been sent: send it again, telling that it contains
+  * binary data with SMTPSendOptions::setBinaryMessage() (contents which can
+  * only be read once have to be provided again).
   */
 class VMIME_EXPORT SMTPUndeclaredBinaryDataException : public exceptions::net_exception {
 
@@ -214,10 +223,16 @@ public:
 };
 
 
-/** SMTP error: the message contains 8-bit data, but it was not sent with
-  * the BODY=8BITMIME parameter (RFC 6152), as VMime could not know it in
-  * advance. The message has not been sent: send it again, telling that it
-  * contains 8-bit data with SMTPSendOptions::set8bitMessage().
+/** SMTP error: the message contains 8-bit data, which is not declared.
+  *
+  * In raw message data, it is found while the message is sent, as it was
+  * not sent with the BODY=8BITMIME parameter (RFC 6152). In a message
+  * object, it is found before anything is sent, in parts which are not
+  * declared accordingly, and cannot be converted (see
+  * SMTPSendOptions::setConvertParts()).
+  *
+  * The message has not been sent: send it again, telling that it contains
+  * 8-bit data with SMTPSendOptions::set8bitMessage().
   */
 class VMIME_EXPORT SMTPUndeclared8bitDataException : public exceptions::net_exception {
 

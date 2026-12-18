@@ -23,6 +23,8 @@
 
 #include "vmime/streamContentHandler.hpp"
 
+#include "vmime/exception.hpp"
+
 #include "vmime/utility/outputStreamAdapter.hpp"
 #include "vmime/utility/inputStreamStringAdapter.hpp"
 #include "vmime/utility/seekableInputStream.hpp"
@@ -31,6 +33,20 @@
 
 
 namespace vmime {
+
+
+namespace {
+
+	// A stream which has already been read would give no data: the contents
+	// would be generated or extracted as empty, without any error
+	void checkNotConsumed(const streamContentHandler& cts) {
+
+		if (cts.isConsumed()) {
+			throw exceptions::illegal_state("contents can only be read once, and have already been read");
+		}
+	}
+
+}
 
 
 streamContentHandler::streamContentHandler()
@@ -106,6 +122,8 @@ void streamContentHandler::generate(
 		return;
 	}
 
+	checkNotConsumed(*this);
+
 	// No encoding to perform: the data is already encoded with the encoding
 	// specified for the generation, or both are the identity, which leaves
 	// the data as is (eg. data parsed as 7bit, generated as 8bit)
@@ -163,6 +181,8 @@ void streamContentHandler::extract(
 		return;
 	}
 
+	checkNotConsumed(*this);
+
 	// No decoding to perform
 	if (!isEncoded()) {
 
@@ -197,6 +217,8 @@ void streamContentHandler::extractRaw(
 		return;
 	}
 
+	checkNotConsumed(*this);
+
 	m_stream->reset();  // may not work...
 
 	if (progress) {
@@ -216,6 +238,13 @@ size_t streamContentHandler::getLength() const {
 bool streamContentHandler::isEmpty() const {
 
 	return m_length == 0 || !m_stream;
+}
+
+
+bool streamContentHandler::isConsumed() const {
+
+	// A stream which cannot be read again is at its end once it has been read
+	return m_stream && m_length != 0 && !isBuffered() && m_stream->eof();
 }
 
 

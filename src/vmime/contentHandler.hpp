@@ -127,6 +127,17 @@ public:
 	  */
 	virtual bool isBuffered() const = 0;
 
+	/** Indicates whether the data can only be read once (see isBuffered()),
+	  * and has already been read (eg. when the message which contains it
+	  * was sent before): it cannot be extracted nor generated anymore.
+	  *
+	  * The default implementation returns false.
+	  *
+	  * @return true if the data has already been read and cannot be read
+	  * again, or false otherwise
+	  */
+	virtual bool isConsumed() const;
+
 	/** Gives a hint about the kind of data managed by this object.
 	  *
 	  * @param type content media type

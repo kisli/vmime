@@ -105,10 +105,28 @@ private:
 
 	static bool mailboxNeedsUTF8(const mailbox& mb);
 	static bool componentNeedsUTF8(component& comp);
-	static bool componentHas8bitBody(component& comp);
+
+	/** Check the envelope of a message, before anything is sent.
+	  *
+	  * @param expeditor expeditor mailbox
+	  * @param recipients list of recipient mailboxes
+	  * @param options send options
+	  * @throw exceptions::no_recipient if there is no recipient
+	  * @throw exceptions::no_expeditor if there is no expeditor
+	  * @throw SMTPDSNExtensionNotSupportedException if DSN attributes are
+	  * specified, but the server does not support the DSN extension
+	  */
+	void checkEnvelope(
+		const mailbox& expeditor,
+		const mailboxList& recipients,
+		const sendOptions& options
+	);
 
 	/** Check whether the SMTPUTF8 extension (RFC 6531) is needed to send
-	  * a message, and ensure that it is supported by the server.
+	  * a message, and ensure that it is supported by the server. It is
+	  * needed for non-ASCII addresses, and for header fields which contain
+	  * 8-bit data even when they are generated without Internationalized
+	  * Email support.
 	  *
 	  * @param expeditor expeditor mailbox
 	  * @param recipients list of recipient mailboxes
@@ -149,29 +167,42 @@ private:
 	);
 
 	/** Prepare a message object to be sent: the parts which cannot be sent
-	  * as is (binary data, or 8-bit data if the server does not support
-	  * 8BITMIME) are converted if needed (see SMTPSendOptions::setConvertParts()).
+	  * as is are converted if needed (see SMTPSendOptions::setConvertParts()),
+	  * in a copy of the message.
+	  *
+	  * The data of the parts which can be read again, and which is copied as
+	  * is (7bit, 8bit, or encoded data), is checked. The contents which can
+	  * only be read once are not read: they are converted, or declared as
+	  * 8-bit, as a precaution, if they are declared as 7bit or 8bit.
 	  *
 	  * @param msg message to send
 	  * @param options send options
-	  * @param hasBinaryData set to true if the message to send contains parts
-	  * declared as binary, which must then be sent with BINARYMIME
+	  * @param has8bitData set to true if the message to send contains 8-bit
+	  * data, which must then be sent with 8BITMIME
+	  * @param hasBinaryData set to true if the message to send contains
+	  * binary data, which must then be sent with BINARYMIME
 	  * @return message to send: the specified one, or a converted copy
-	  * @throw SMTPBINARYMIMEExtensionNotSupportedException if a part declared
-	  * as binary cannot be sent nor converted
+	  * @throw exceptions::illegal_state if contents which can only be read
+	  * once have already been read
+	  * @throw SMTPBINARYMIMEExtensionNotSupportedException if a part contains
+	  * binary data, which cannot be sent nor converted
 	  * @throw SMTPUndeclaredBinaryDataException if a part contains binary
-	  * data, but is declared as 7bit or 8bit, and cannot be converted
+	  * data, but is declared otherwise, and cannot be converted
 	  * @throw SMTP8BITMIMEExtensionNotSupportedException if a part contains
 	  * 8-bit data, which the server does not support, and cannot be converted
+	  * @throw SMTPUndeclared8bitDataException if a part contains 8-bit data,
+	  * but is declared otherwise, and cannot be converted
 	  */
 	shared_ptr <vmime::message> prepareMessage(
 		const shared_ptr <vmime::message>& msg,
 		const sendOptions& options,
+		bool& has8bitData,
 		bool& hasBinaryData
 	);
 
 	/** Send the MAIL and RCPT commands to the server, checking the
-	  * response, and using pipelining if supported by the server.
+	  * response, and using pipelining if supported by the server (the
+	  * envelope must have been checked with checkEnvelope()).
 	  * Optionally, the DATA command can also be sent.
 	  *
 	  * @param expeditor expeditor mailbox

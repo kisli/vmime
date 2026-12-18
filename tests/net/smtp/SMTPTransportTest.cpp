@@ -224,53 +224,6 @@ int failingSMTPTestSocket::sm_connectedCount = 0;
 int failingSMTPTestSocket::sm_deliveredCount = 0;
 
 
-/** Input stream which can only be read once (eg. from a socket).
-  */
-class readOnceInputStream : public vmime::utility::inputStream {
-
-public:
-
-	readOnceInputStream(const vmime::string& data)
-		: m_data(data), m_pos(0) {
-
-	}
-
-	bool eof() const {
-
-		return m_pos >= m_data.length();
-	}
-
-	void reset() {
-
-		// Cannot be read again
-	}
-
-	size_t read(vmime::byte_t* const data, const size_t count) {
-
-		const size_t n = std::min(count, m_data.length() - m_pos);
-
-		std::copy(m_data.begin() + m_pos, m_data.begin() + m_pos + n, data);
-		m_pos += n;
-
-		return n;
-	}
-
-	size_t skip(const size_t count) {
-
-		const size_t n = std::min(count, m_data.length() - m_pos);
-
-		m_pos += n;
-
-		return n;
-	}
-
-private:
-
-	const vmime::string m_data;
-	size_t m_pos;
-};
-
-
 /** Message which fails to be generated (eg. read error on an attachment).
   */
 class failingMessage : public vmime::message {
@@ -779,6 +732,15 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VMIME_TEST(test8BITMIME_notSupported)
 		VMIME_TEST(test8BITMIME_converted)
 		VMIME_TEST(test8BITMIME_undeclared)
+		VMIME_TEST(test8BITMIME_readOnceContents)
+		VMIME_TEST(test8BITMIME_undeclaredSubPart)
+		VMIME_TEST(test8BITMIME_signedPart)
+		VMIME_TEST(test8BITMIME_messagePartial)
+		VMIME_TEST(test8BITMIME_invalidEncodedData)
+		VMIME_TEST(test8BITMIME_8bitPreamble)
+		VMIME_TEST(testSMTPUTF8_8bitHeaderField)
+		VMIME_TEST(testLongHeaderLine)
+		VMIME_TEST(testCheckedBeforeReading)
 		VMIME_TEST(test8BITMIME_undeclaredAfterChunks)
 		VMIME_TEST(test8BITMIME_rawData)
 		VMIME_TEST(testRawData_Chunking)
@@ -1483,6 +1445,62 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		return msg;
 	}
 
+	// A message as received, with the specified MIME header fields, and body
+	static vmime::shared_ptr <vmime::message> createMIMETestMessage(const vmime::string& data) {
+
+		vmime::shared_ptr <vmime::message> msg = vmime::make_shared <vmime::message>();
+
+		msg->parse(
+			"From: expediteur@test.vmime.org\r\n"
+			"To: recipient@test.vmime.org\r\n"
+			"Subject: Test\r\n"
+			"MIME-Version: 1.0\r\n" + data
+		);
+
+		return msg;
+	}
+
+	// Value of the Content-Transfer-Encoding field of a part, or an empty
+	// string if it has none
+	static vmime::string getEncodingField(const vmime::bodyPart& part) {
+
+		const vmime::shared_ptr <const vmime::headerField> field =
+			part.getHeader()->findField(vmime::fields::CONTENT_TRANSFER_ENCODING);
+
+		return field ? field->getValue <vmime::encoding>()->generate() : "";
+	}
+
+	// Decoded contents of a part
+	static vmime::string extractContents(const vmime::bodyPart& part) {
+
+		vmime::string data;
+		vmime::utility::outputStreamStringAdapter os(data);
+
+		part.getBody()->getContents()->extract(os);
+
+		return data;
+	}
+
+	// Whether data is 7-bit data: lines of at most 998 bytes, without bytes
+	// greater than 127 nor NUL (RFC 2045, section 2.7)
+	static bool is7bitData(const vmime::string& data) {
+
+		size_t lineLength = 0;
+
+		for (const char c : data) {
+
+			if (c == '\0' || static_cast <unsigned char>(c) > 127) {
+				return false;
+			} else if (c == '\n') {
+				lineLength = 0;
+			} else if (c != '\r' && ++lineLength > 998) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	// Return the header and the decoded body of a message received by
 	// the server
 	static std::pair <vmime::string, vmime::string> parseReceivedMessage(const vmime::string& data) {
@@ -1700,94 +1718,761 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		}
 	}
 
-	// 8-bit data in a part declared as 7-bit, as sent by some old mailers
+	// 8-bit data in a part declared as 7-bit, as sent by some old mailers: it
+	// is declared as 8bit (RFC 2045, section 6.2) before the message is sent
 	void test8BITMIME_undeclared() {
 
 		const vmime::string text8bit = "Gr\xc3\xbc\xc3\x9f" "e\r\n";
 
-		// DATA: the whole message is generated before it is sent, so it is
-		// declared as 8-bit
-		{
-			vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport({ "8BITMIME" });
+		// DATA, then CHUNKING
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
 
-			tr->send(create8bitTestMessage("7bit", text8bit));
+			const std::string label = chunking ? "CHUNKING: " : "DATA: ";
 
-			const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+			std::vector <vmime::string> extensions = { "8BITMIME" };
 
-			VASSERT_EQ("1.1", 3, commands.size());
-			VASSERT_EQ("1.2", "MAIL FROM:<expediteur@test.vmime.org> BODY=8BITMIME", commands[0]);
-			VASSERT_EQ("1.3", 1, eightBitSMTPTestSocket::getMessages().size());
-		}
+			if (chunking) {
+				extensions.push_back("CHUNKING");
+			}
 
-		// CHUNKING: the message is generated while it is sent, so the transfer
-		// is cancelled, and the message can be sent again as 8-bit
-		{
-			vmime::shared_ptr <vmime::net::transport> tr =
-				create8bitTransport({ "8BITMIME", "CHUNKING", "PIPELINING" });
+			// Declared as 8bit in the message sent
+			{
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+				vmime::shared_ptr <vmime::message> msg = create8bitTestMessage("7bit", text8bit);
 
-			vmime::shared_ptr <vmime::message> msg = create8bitTestMessage("7bit", text8bit);
+				tr->send(msg);
 
-			VASSERT_THROW("2.1", tr->send(msg), vmime::net::smtp::SMTPUndeclared8bitDataException);
+				const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+				const std::vector <vmime::string>& messages = eightBitSMTPTestSocket::getMessages();
 
-			const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+				VASSERT_EQ(label + "1.1", 3, commands.size());
+				VASSERT_EQ(label + "1.2", "MAIL FROM:<expediteur@test.vmime.org> BODY=8BITMIME", commands[0]);
+				VASSERT_EQ(label + "1.3", 1, messages.size());
 
-			VASSERT_EQ("2.2", 3, commands.size());
-			VASSERT_EQ("2.3", "MAIL FROM:<expediteur@test.vmime.org>", commands[0]);
-			VASSERT_EQ("2.4", "RSET", commands[2]);
-			VASSERT_TRUE("2.5 Not delivered", eightBitSMTPTestSocket::getMessages().empty());
-			VASSERT_TRUE("2.6 Still connected", tr->isConnected());
+				const std::pair <vmime::string, vmime::string> received = parseReceivedMessage(messages[0]);
 
-			vmime::net::smtp::SMTPSendOptions options;
-			options.set8bitMessage(true);
+				VASSERT(label + "1.4", received.first.find("Content-Transfer-Encoding: 8bit\r\n") != vmime::string::npos);
+				VASSERT_EQ(label + "1.5", text8bit, received.second);
 
-			tr->send(msg, NULL, options);
+				// The message object itself is not modified
+				VASSERT_EQ(label + "1.6", "7bit", msg->getBody()->getEncoding().generate());
+			}
 
-			VASSERT_EQ("2.7", 6, commands.size());
-			VASSERT_EQ("2.8", "MAIL FROM:<expediteur@test.vmime.org> BODY=8BITMIME", commands[3]);
-			VASSERT_EQ("2.9", 1, eightBitSMTPTestSocket::getMessages().size());
-		}
+			// Conversion disabled: refused before anything is sent, unless
+			// the message is declared as 8-bit
+			{
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+				vmime::shared_ptr <vmime::message> msg = create8bitTestMessage("7bit", text8bit);
 
-		// CHUNKING, server without 8BITMIME: the message cannot be sent
-		// (contents which can only be read once cannot be checked, and so
-		// converted, before the message is sent)
-		{
-			vmime::shared_ptr <vmime::message> msg = create8bitTestMessage("7bit", "");
+				vmime::net::smtp::SMTPSendOptions options;
+				options.setConvertParts(false);
 
-			msg->getBody()->setContents(
-				vmime::make_shared <vmime::streamContentHandler>(
-					vmime::make_shared <readOnceInputStream>(text8bit), text8bit.length()
-				)
-			);
+				VASSERT_THROW(
+					label + "2.1",
+					tr->send(msg, NULL, options),
+					vmime::net::smtp::SMTPUndeclared8bitDataException
+				);
 
-			vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport({ "CHUNKING" });
+				const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
 
-			VASSERT_THROW(
-				"3.1",
-				tr->send(msg),
-				vmime::net::smtp::SMTP8BITMIMEExtensionNotSupportedException
-			);
+				VASSERT_TRUE(label + "2.2 No command sent", commands.empty());
+				VASSERT_TRUE(label + "2.3 Still connected", tr->isConnected());
 
-			const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+				options.set8bitMessage(true);
 
-			VASSERT_EQ("3.2", 3, commands.size());
-			VASSERT_EQ("3.3", "RSET", commands[2]);
-			VASSERT_TRUE("3.4 Not delivered", eightBitSMTPTestSocket::getMessages().empty());
-			VASSERT_TRUE("3.5 Still connected", tr->isConnected());
+				tr->send(msg, NULL, options);
+
+				VASSERT_EQ(label + "2.4", "MAIL FROM:<expediteur@test.vmime.org> BODY=8BITMIME", commands.at(0));
+
+				const std::pair <vmime::string, vmime::string> received =
+					parseReceivedMessage(eightBitSMTPTestSocket::getMessages().at(0));
+
+				// Sent as is
+				VASSERT(label + "2.5", received.first.find("Content-Transfer-Encoding: 7bit\r\n") != vmime::string::npos);
+				VASSERT_EQ(label + "2.6", text8bit, received.second);
+			}
 		}
 	}
 
-	// When undeclared 8-bit data is found after some chunks have been sent,
-	// they are discarded by resetting the transaction (RFC 3030, section 2)
+	// Contents which can only be read once are not read before they are
+	// sent: if they are declared as 7bit or 8bit, they may contain 8-bit data
+	void test8BITMIME_readOnceContents() {
+
+		const vmime::string text8bit = "Gr\xc3\xbc\xc3\x9f" "e\r\n";
+
+		// DATA, then CHUNKING
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "CHUNKING: " : "DATA: ";
+
+			// With 8BITMIME, the message is declared as 8-bit, as a precaution
+			// (RFC 6152, section 3)
+			{
+				std::vector <vmime::string> extensions = { "8BITMIME" };
+
+				if (chunking) {
+					extensions.push_back("CHUNKING");
+				}
+
+				vmime::shared_ptr <vmime::message> msg = create8bitTestMessage("7bit", "");
+				vmime::shared_ptr <readOnceInputStream> is = vmime::make_shared <readOnceInputStream>(text8bit);
+
+				msg->getBody()->setContents(vmime::make_shared <vmime::streamContentHandler>(is, text8bit.length()));
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				tr->send(msg);
+
+				const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+
+				VASSERT_EQ(label + "1.1", "MAIL FROM:<expediteur@test.vmime.org> BODY=8BITMIME", commands.at(0));
+
+				const std::pair <vmime::string, vmime::string> received =
+					parseReceivedMessage(eightBitSMTPTestSocket::getMessages().at(0));
+
+				// The data is sent as is (its encoding is not known)
+				VASSERT(label + "1.2", received.first.find("Content-Transfer-Encoding: 7bit\r\n") != vmime::string::npos);
+				VASSERT_EQ(label + "1.3", text8bit, received.second);
+
+				// The contents have been read: the message cannot be sent again
+				const size_t commandCount = commands.size();
+
+				VASSERT_THROW(label + "1.4", tr->send(msg), vmime::exceptions::illegal_state);
+				VASSERT_EQ(label + "1.5 No command sent", commandCount, commands.size());
+				VASSERT_TRUE(label + "1.6 Still connected", tr->isConnected());
+			}
+
+			// Without 8BITMIME, they are converted to 7-bit data
+			{
+				const std::vector <vmime::string> extensions =
+					chunking ? std::vector <vmime::string>({ "CHUNKING" }) : std::vector <vmime::string>();
+
+				vmime::shared_ptr <vmime::message> msg = create8bitTestMessage("7bit", "");
+
+				msg->getBody()->setContents(
+					vmime::make_shared <vmime::streamContentHandler>(
+						vmime::make_shared <readOnceInputStream>(text8bit), text8bit.length()
+					)
+				);
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				tr->send(msg);
+
+				const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+
+				VASSERT_EQ(label + "2.1", "MAIL FROM:<expediteur@test.vmime.org>", commands.at(0));
+
+				const std::pair <vmime::string, vmime::string> received =
+					parseReceivedMessage(eightBitSMTPTestSocket::getMessages().at(0));
+
+				VASSERT(label + "2.2", received.first.find("Content-Transfer-Encoding: quoted-printable\r\n") != vmime::string::npos);
+				VASSERT_EQ(label + "2.3", text8bit, received.second);
+			}
+
+			// Without 8BITMIME, and if the conversion is disabled, they are
+			// checked while they are sent
+			{
+				const std::vector <vmime::string> extensions =
+					chunking ? std::vector <vmime::string>({ "CHUNKING" }) : std::vector <vmime::string>();
+
+				vmime::shared_ptr <vmime::message> msg = create8bitTestMessage("7bit", "");
+
+				msg->getBody()->setContents(
+					vmime::make_shared <vmime::streamContentHandler>(
+						vmime::make_shared <readOnceInputStream>(text8bit), text8bit.length()
+					)
+				);
+
+				vmime::net::smtp::SMTPSendOptions options;
+				options.setConvertParts(false);
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				VASSERT_THROW(
+					label + "3.1",
+					tr->send(msg, NULL, options),
+					vmime::net::smtp::SMTP8BITMIMEExtensionNotSupportedException
+				);
+
+				VASSERT_TRUE(label + "3.2 Not delivered", eightBitSMTPTestSocket::getMessages().empty());
+			}
+		}
+	}
+
+	// A part of a multipart is declared as 8bit, and so is the multipart if it
+	// is declared as 7bit: it must not be more restrictive than its parts
+	// (RFC 2045, section 6.4)
+	void test8BITMIME_undeclaredSubPart() {
+
+		const vmime::string text8bit = "Gr\xc3\xbc\xc3\x9f" "e";
+
+		const vmime::string data =
+			"Content-Type: multipart/mixed; boundary=\"frontiere\"\r\n"
+			"Content-Transfer-Encoding: 7bit\r\n"
+			"\r\n"
+			"--frontiere\r\n"
+			"Content-Type: text/plain; charset=utf-8\r\n"
+			"Content-Transfer-Encoding: 7bit\r\n"
+			"\r\n" + text8bit + "\r\n"
+			"--frontiere\r\n"
+			"Content-Type: text/plain; charset=us-ascii\r\n"
+			"\r\n"
+			"Hello\r\n"
+			"--frontiere--\r\n";
+
+		// DATA, then CHUNKING
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "CHUNKING: " : "DATA: ";
+
+			// With 8BITMIME: declared as 8bit
+			{
+				std::vector <vmime::string> extensions = { "8BITMIME" };
+
+				if (chunking) {
+					extensions.push_back("CHUNKING");
+				}
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				tr->send(createMIMETestMessage(data));
+
+				VASSERT_EQ(
+					label + "1.1",
+					"MAIL FROM:<expediteur@test.vmime.org> BODY=8BITMIME",
+					eightBitSMTPTestSocket::getCommands().at(0)
+				);
+
+				vmime::message received;
+				received.parse(eightBitSMTPTestSocket::getMessages().at(0));
+
+				VASSERT_EQ(label + "1.2", 2, received.getBody()->getPartCount());
+				VASSERT_EQ(label + "1.3", "8bit", getEncodingField(received));
+				VASSERT_EQ(label + "1.4", "8bit", getEncodingField(*received.getBody()->getPartAt(0)));
+				VASSERT_EQ(label + "1.5", "", getEncodingField(*received.getBody()->getPartAt(1)));
+				VASSERT_EQ(label + "1.6", text8bit, extractContents(*received.getBody()->getPartAt(0)));
+			}
+
+			// Without 8BITMIME: the part is converted to 7-bit data, and the
+			// multipart is still 7bit
+			{
+				const std::vector <vmime::string> extensions =
+					chunking ? std::vector <vmime::string>({ "CHUNKING" }) : std::vector <vmime::string>();
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				tr->send(createMIMETestMessage(data));
+
+				VASSERT_EQ(
+					label + "2.1",
+					"MAIL FROM:<expediteur@test.vmime.org>",
+					eightBitSMTPTestSocket::getCommands().at(0)
+				);
+
+				vmime::message received;
+				received.parse(eightBitSMTPTestSocket::getMessages().at(0));
+
+				VASSERT_EQ(label + "2.2", 2, received.getBody()->getPartCount());
+				VASSERT_EQ(label + "2.3", "7bit", getEncodingField(received));
+				VASSERT_EQ(label + "2.4", "quoted-printable", getEncodingField(*received.getBody()->getPartAt(0)));
+				VASSERT_EQ(label + "2.5", text8bit, extractContents(*received.getBody()->getPartAt(0)));
+			}
+		}
+	}
+
+	// The parts of a multipart/signed are never modified, as the signature
+	// would not be valid anymore (RFC 1847, section 2.1): they are sent as is
+	// if the server allows it
+	void test8BITMIME_signedPart() {
+
+		const vmime::string text8bit = "Gr\xc3\xbc\xc3\x9f" "e";
+
+		auto createSignedMessage = [&](const vmime::string& encoding) {
+
+			return createMIMETestMessage(
+				"Content-Type: multipart/signed; boundary=\"frontiere\";\r\n"
+				" protocol=\"application/pgp-signature\"; micalg=pgp-sha256\r\n"
+				"\r\n"
+				"--frontiere\r\n"
+				"Content-Type: text/plain; charset=utf-8\r\n"
+				"Content-Transfer-Encoding: " + encoding + "\r\n"
+				"\r\n" + text8bit + "\r\n"
+				"--frontiere\r\n"
+				"Content-Type: application/pgp-signature\r\n"
+				"\r\n"
+				"-----BEGIN PGP SIGNATURE-----\r\n"
+				"\r\n"
+				"iQEzBAEBCAAdFiEEdGVzdC52bWltZS5vcmc=\r\n"
+				"-----END PGP SIGNATURE-----\r\n"
+				"--frontiere--\r\n"
+			);
+		};
+
+		// DATA, then CHUNKING
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "CHUNKING: " : "DATA: ";
+
+			// 8-bit data declared as 7bit is not declared as 8bit: the message
+			// must be declared as 8-bit
+			{
+				std::vector <vmime::string> extensions = { "8BITMIME" };
+
+				if (chunking) {
+					extensions.push_back("CHUNKING");
+				}
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+				vmime::shared_ptr <vmime::message> msg = createSignedMessage("7bit");
+
+				VASSERT_THROW(label + "1.1", tr->send(msg), vmime::net::smtp::SMTPUndeclared8bitDataException);
+				VASSERT_TRUE(label + "1.2 No command sent", eightBitSMTPTestSocket::getCommands().empty());
+
+				vmime::net::smtp::SMTPSendOptions options;
+				options.set8bitMessage(true);
+
+				tr->send(msg, NULL, options);
+
+				VASSERT_EQ(
+					label + "1.3",
+					"MAIL FROM:<expediteur@test.vmime.org> BODY=8BITMIME",
+					eightBitSMTPTestSocket::getCommands().at(0)
+				);
+
+				vmime::message received;
+				received.parse(eightBitSMTPTestSocket::getMessages().at(0));
+
+				VASSERT_EQ(label + "1.4", "7bit", getEncodingField(*received.getBody()->getPartAt(0)));
+				VASSERT_EQ(label + "1.5", text8bit, extractContents(*received.getBody()->getPartAt(0)));
+			}
+
+			// Without 8BITMIME, 8-bit data is not converted
+			{
+				const std::vector <vmime::string> extensions =
+					chunking ? std::vector <vmime::string>({ "CHUNKING" }) : std::vector <vmime::string>();
+
+				for (const vmime::string encoding : { "8bit", "7bit" }) {
+
+					vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+					VASSERT_THROW(
+						label + encoding,
+						tr->send(createSignedMessage(encoding)),
+						vmime::net::smtp::SMTP8BITMIMEExtensionNotSupportedException
+					);
+
+					VASSERT_TRUE(label + encoding + ", no command sent", eightBitSMTPTestSocket::getCommands().empty());
+				}
+			}
+		}
+	}
+
+	// A message/partial or message/external-body part must be declared as
+	// 7bit (RFC 2046, sections 5.2.2 and 5.2.3), unlike a message/rfc822 part
+	void test8BITMIME_messagePartial() {
+
+		const vmime::string text8bit = "Subject: Test\r\n\r\nGr\xc3\xbc\xc3\x9f" "e\r\n";
+
+		const vmime::string partialType =
+			"message/partial; id=\"partial@test.vmime.org\"; number=1; total=2";
+
+		// DATA, then CHUNKING
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "CHUNKING: " : "DATA: ";
+
+			std::vector <vmime::string> extensions = { "8BITMIME" };
+
+			if (chunking) {
+				extensions.push_back("CHUNKING");
+			}
+
+			// message/rfc822: declared as 8bit
+			{
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				tr->send(createTypedTestMessage("message/rfc822", "7bit", text8bit));
+
+				VASSERT_EQ(
+					label + "1.1",
+					"MAIL FROM:<expediteur@test.vmime.org> BODY=8BITMIME",
+					eightBitSMTPTestSocket::getCommands().at(0)
+				);
+
+				vmime::message received;
+				received.parse(eightBitSMTPTestSocket::getMessages().at(0));
+
+				VASSERT_EQ(label + "1.2", "8bit", getEncodingField(received));
+			}
+
+			// message/partial: the message must be declared as 8-bit
+			{
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+				vmime::shared_ptr <vmime::message> msg = createTypedTestMessage(partialType, "7bit", text8bit);
+
+				VASSERT_THROW(label + "2.1", tr->send(msg), vmime::net::smtp::SMTPUndeclared8bitDataException);
+				VASSERT_TRUE(label + "2.2 No command sent", eightBitSMTPTestSocket::getCommands().empty());
+
+				vmime::net::smtp::SMTPSendOptions options;
+				options.set8bitMessage(true);
+
+				tr->send(msg, NULL, options);
+
+				vmime::message received;
+				received.parse(eightBitSMTPTestSocket::getMessages().at(0));
+
+				VASSERT_EQ(label + "2.3", "7bit", getEncodingField(received));
+			}
+		}
+	}
+
+	// Encoded data which is copied as is must be 7-bit data (RFC 2045,
+	// sections 6.7 and 6.8): invalid data is decoded, then encoded again
+	void test8BITMIME_invalidEncodedData() {
+
+		const vmime::string text8bit = "Gr\xc3\xbc\xc3\x9f" "e\r\n";
+		const vmime::string longLine = vmime::string(1500, 'x') + "\r\n";
+
+		// DATA, then CHUNKING
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "CHUNKING: " : "DATA: ";
+
+			std::vector <vmime::string> extensions = { "8BITMIME" };
+
+			if (chunking) {
+				extensions.push_back("CHUNKING");
+			}
+
+			// 8-bit data, and a line longer than 998 bytes
+			for (const vmime::string& data : { text8bit, longLine }) {
+
+				const std::string dataLabel = label + (data == text8bit ? "8-bit data, " : "Long line, ");
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				tr->send(createTypedTestMessage("text/plain; charset=utf-8", "quoted-printable", data));
+
+				VASSERT_EQ(
+					dataLabel + "MAIL",
+					"MAIL FROM:<expediteur@test.vmime.org>",
+					eightBitSMTPTestSocket::getCommands().at(0)
+				);
+
+				const vmime::string& message = eightBitSMTPTestSocket::getMessages().at(0);
+				const std::pair <vmime::string, vmime::string> received = parseReceivedMessage(message);
+
+				VASSERT(dataLabel + "7-bit", is7bitData(message));
+				VASSERT(dataLabel + "Encoding", received.first.find("Content-Transfer-Encoding: quoted-printable\r\n") != vmime::string::npos);
+				VASSERT_EQ(dataLabel + "Data", data, received.second);
+			}
+
+			// Conversion disabled: the message must be declared accordingly
+			{
+				vmime::net::smtp::SMTPSendOptions options;
+				options.setConvertParts(false);
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				VASSERT_THROW(
+					label + "8-bit data",
+					tr->send(createTypedTestMessage("text/plain; charset=utf-8", "quoted-printable", text8bit), NULL, options),
+					vmime::net::smtp::SMTPUndeclared8bitDataException
+				);
+
+				VASSERT_THROW(
+					label + "Long line",
+					tr->send(createTypedTestMessage("text/plain; charset=utf-8", "quoted-printable", longLine), NULL, options),
+					vmime::net::smtp::SMTPBINARYMIMEExtensionNotSupportedException
+				);
+
+				VASSERT_TRUE(label + "No command sent", eightBitSMTPTestSocket::getCommands().empty());
+			}
+		}
+	}
+
+	// 8-bit data in the preamble of a multipart, which is not in any part
+	void test8BITMIME_8bitPreamble() {
+
+		const vmime::string data =
+			"Content-Type: multipart/mixed; boundary=\"frontiere\"\r\n"
+			"\r\n"
+			"Gr\xc3\xbc\xc3\x9f" "e\r\n"
+			"--frontiere\r\n"
+			"Content-Type: text/plain; charset=us-ascii\r\n"
+			"\r\n"
+			"Hello\r\n"
+			"--frontiere--\r\n";
+
+		// DATA, then CHUNKING
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "CHUNKING: " : "DATA: ";
+
+			// With 8BITMIME
+			{
+				std::vector <vmime::string> extensions = { "8BITMIME" };
+
+				if (chunking) {
+					extensions.push_back("CHUNKING");
+				}
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				tr->send(createMIMETestMessage(data));
+
+				VASSERT_EQ(
+					label + "1.1",
+					"MAIL FROM:<expediteur@test.vmime.org> BODY=8BITMIME",
+					eightBitSMTPTestSocket::getCommands().at(0)
+				);
+
+				VASSERT(
+					label + "1.2",
+					eightBitSMTPTestSocket::getMessages().at(0).find("\r\nGr\xc3\xbc\xc3\x9f" "e\r\n--frontiere\r\n") != vmime::string::npos
+				);
+			}
+
+			// Without 8BITMIME
+			{
+				const std::vector <vmime::string> extensions =
+					chunking ? std::vector <vmime::string>({ "CHUNKING" }) : std::vector <vmime::string>();
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				VASSERT_THROW(
+					label + "2.1",
+					tr->send(createMIMETestMessage(data)),
+					vmime::net::smtp::SMTP8BITMIMEExtensionNotSupportedException
+				);
+
+				VASSERT_TRUE(label + "2.2 No command sent", eightBitSMTPTestSocket::getCommands().empty());
+			}
+		}
+	}
+
+	// A header field which contains 8-bit data, other than an address (eg. a
+	// Message-ID), makes the message an internationalized message (RFC 6531,
+	// sections 3.4 and 3.6)
+	void testSMTPUTF8_8bitHeaderField() {
+
+		const vmime::string messageId = "<gr\xc3\xbc\xc3\x9f" "e@test.vmime.org>";
+
+		const vmime::string data =
+			"Message-ID: " + messageId + "\r\n"
+			"Content-Type: text/plain; charset=us-ascii\r\n"
+			"\r\n"
+			"Hello\r\n";
+
+		// DATA, then CHUNKING
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "CHUNKING: " : "DATA: ";
+
+			// With SMTPUTF8
+			{
+				std::vector <vmime::string> extensions = { "8BITMIME", "SMTPUTF8" };
+
+				if (chunking) {
+					extensions.push_back("CHUNKING");
+				}
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				tr->send(createMIMETestMessage(data));
+
+				VASSERT_EQ(
+					label + "1.1",
+					"MAIL FROM:<expediteur@test.vmime.org> SMTPUTF8 BODY=8BITMIME",
+					eightBitSMTPTestSocket::getCommands().at(0)
+				);
+
+				VASSERT(label + "1.2", eightBitSMTPTestSocket::getMessages().at(0).find(messageId) != vmime::string::npos);
+			}
+
+			// Without SMTPUTF8
+			{
+				std::vector <vmime::string> extensions = { "8BITMIME" };
+
+				if (chunking) {
+					extensions.push_back("CHUNKING");
+				}
+
+				vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+				VASSERT_THROW(
+					label + "2.1",
+					tr->send(createMIMETestMessage(data)),
+					vmime::net::smtp::SMTPUTF8ExtensionNotSupportedException
+				);
+
+				VASSERT_TRUE(label + "2.2 No command sent", eightBitSMTPTestSocket::getCommands().empty());
+			}
+		}
+	}
+
+	// A header line cannot be longer than 998 bytes (RFC 5322, section
+	// 2.1.1), even when it is folded (eg. a long Message-ID), nor with
+	// BINARYMIME, which is only about the body (RFC 3030, section 3)
+	void testLongHeaderLine() {
+
+		const vmime::string data =
+			"Message-ID: <" + vmime::string(1200, 'x') + "@test.vmime.org>\r\n"
+			"Content-Type: text/plain; charset=us-ascii\r\n"
+			"\r\n"
+			"Hello\r\n";
+
+		// DATA, then CHUNKING
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "CHUNKING: " : "DATA: ";
+
+			std::vector <vmime::string> extensions = { "8BITMIME" };
+
+			if (chunking) {
+				extensions.push_back("BINARYMIME");
+				extensions.push_back("CHUNKING");
+			}
+
+			vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+			VASSERT_THROW(label + "Send", tr->send(createMIMETestMessage(data)), vmime::exceptions::invalid_argument);
+			VASSERT_TRUE(label + "No command sent", eightBitSMTPTestSocket::getCommands().empty());
+			VASSERT_TRUE(label + "Still connected", tr->isConnected());
+		}
+	}
+
+	// A message which is refused does not read contents which can only be
+	// read once: everything which does not need them is checked first
+	void testCheckedBeforeReading() {
+
+		const vmime::string text = "Hello\r\n";
+
+		// Sends a message, whose first part has contents which can only be
+		// read once, and checks that it is refused before they are read
+		auto checkRefused = [&text](
+			const std::string& label,
+			const std::vector <vmime::string>& extensions,
+			const vmime::shared_ptr <vmime::message>& msg,
+			const vmime::mailboxList& recipients,
+			const vmime::net::smtp::SMTPSendOptions& options
+		) {
+
+			vmime::shared_ptr <vmime::body> bdy = msg->getBody();
+
+			if (bdy->getPartCount() != 0) {
+				bdy = bdy->getPartAt(0)->getBody();
+			}
+
+			vmime::shared_ptr <readOnceInputStream> is = vmime::make_shared <readOnceInputStream>(text);
+			bdy->setContents(vmime::make_shared <vmime::streamContentHandler>(is, text.length()));
+
+			vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport(extensions);
+
+			VASSERT_THROW(
+				label,
+				tr->send(msg, vmime::mailbox("expediteur@test.vmime.org"), recipients, NULL, vmime::mailbox(), options),
+				vmime::exception
+			);
+
+			VASSERT_EQ(label + ", not read", 0, is->getPosition());
+			VASSERT_TRUE(label + ", no command sent", eightBitSMTPTestSocket::getCommands().empty());
+		};
+
+		const vmime::string textPart =
+			"Content-Type: text/plain; charset=us-ascii\r\n"
+			"Content-Transfer-Encoding: 7bit\r\n"
+			"\r\n" + text;
+
+		vmime::mailboxList recipients;
+		recipients.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+
+		const vmime::net::smtp::SMTPSendOptions defaultOptions;
+
+		// No recipient
+		checkRefused("Recipient", { "8BITMIME" }, createMIMETestMessage(textPart), vmime::mailboxList(), defaultOptions);
+
+		// DSN, without the extension
+		{
+			vmime::net::smtp::SMTPSendOptions options;
+			options.setDSNAttributes(vmime::make_shared <vmime::net::smtp::DSNAttributes>("SUCCESS", "HDRS", ""));
+
+			checkRefused("DSN", { "8BITMIME" }, createMIMETestMessage(textPart), recipients, options);
+		}
+
+		// 8-bit header field, without SMTPUTF8
+		checkRefused(
+			"SMTPUTF8", { "8BITMIME" },
+			createMIMETestMessage("Message-ID: <gr\xc3\xbc\xc3\x9f" "e@test.vmime.org>\r\n" + textPart),
+			recipients, defaultOptions
+		);
+
+		// Header line longer than 998 bytes
+		checkRefused(
+			"Long header line", { "8BITMIME" },
+			createMIMETestMessage("Message-ID: <" + vmime::string(1200, 'x') + "@test.vmime.org>\r\n" + textPart),
+			recipients, defaultOptions
+		);
+
+		// Binary message, without BINARYMIME
+		{
+			vmime::net::smtp::SMTPSendOptions options;
+			options.setBinaryMessage(true);
+
+			checkRefused("Binary message", { "8BITMIME", "CHUNKING" }, createMIMETestMessage(textPart), recipients, options);
+		}
+
+		// 8-bit preamble, without 8BITMIME
+		checkRefused(
+			"Preamble", { "CHUNKING" },
+			createMIMETestMessage(
+				"Content-Type: multipart/mixed; boundary=\"frontiere\"\r\n"
+				"\r\n"
+				"Gr\xc3\xbc\xc3\x9f" "e\r\n"
+				"--frontiere\r\n" + textPart + "\r\n"
+				"--frontiere--\r\n"
+			),
+			recipients, defaultOptions
+		);
+
+		// Another part declared as binary, without BINARYMIME, which cannot
+		// be converted
+		{
+			vmime::net::smtp::SMTPSendOptions options;
+			options.setConvertParts(false);
+
+			checkRefused(
+				"Other part", { "8BITMIME", "CHUNKING" },
+				createMIMETestMessage(
+					"Content-Type: multipart/mixed; boundary=\"frontiere\"\r\n"
+					"\r\n"
+					"--frontiere\r\n" + textPart + "\r\n"
+					"--frontiere\r\n"
+					"Content-Type: application/octet-stream\r\n"
+					"Content-Transfer-Encoding: binary\r\n"
+					"\r\n"
+					"Data\r\n"
+					"--frontiere--\r\n"
+				),
+				recipients, options
+			);
+		}
+	}
+
+	// When undeclared 8-bit data is found in raw message data after some
+	// chunks have been sent, they are discarded by resetting the transaction
+	// (RFC 3030, section 2)
 	void test8BITMIME_undeclaredAfterChunks() {
 
 		// 7-bit text, longer than one chunk, then 8-bit text
-		vmime::string body;
+		vmime::string data = "Subject: Test\r\n\r\n";
 
 		for (int i = 0 ; i < 4000 ; ++i) {
-			body += vmime::string(78, 'A') + "\r\n";
+			data += vmime::string(78, 'A') + "\r\n";
 		}
 
-		body += "Gr\xc3\xbc\xc3\x9f" "e\r\n";
+		data += "Gr\xc3\xbc\xc3\x9f" "e\r\n";
 
 		// The responses for the chunks sent must be read first, if they
 		// were pipelined
@@ -1803,7 +2488,7 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 
 			VASSERT_THROW(
 				"Send",
-				tr->send(create8bitTestMessage("7bit", body)),
+				send8bitTestData(tr, data),
 				vmime::net::smtp::SMTPUndeclared8bitDataException
 			);
 
@@ -2145,8 +2830,8 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		}
 	}
 
-	// Contents which can only be read once cannot be checked before the
-	// message is sent: their undeclared binary data is found while it is sent
+	// Contents which can only be read once are not read before the message
+	// is sent: their undeclared binary data is found while it is sent
 	void testBINARYMIME_undeclaredBinaryStream() {
 
 		static const char raw[] = "Binary\0data\r\n";

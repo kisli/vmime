@@ -631,14 +631,16 @@ non-ASCII domain names as U-labels, also in the envelope. As the
 message then contains 8-bit data, it is also declared with {\vcode BODY=8BITMIME}
 (RFC 6152). All the addresses are taken into account: those of the envelope,
 but also those of the header fields which are not part of the envelope, like
-\emph{Reply-To}.
+\emph{Reply-To}. Other header fields which contain 8-bit data also need
+SMTPUTF8 (RFC 6531, section 3.4), for example the \emph{Message-ID} of a
+message which was received with SMTPUTF8 and is sent again.
 Otherwise, the extension is not used, even if the server supports it:
 non-ASCII text in header fields is encoded as usual, and non-ASCII domain
 names are written as IDNA A-labels ({\vcode xn-{}-...}). A domain name which
 cannot be written as A-labels also needs SMTPUTF8: it is not a valid
 internationalized domain name, or VMime was built without IDNA support.
 
-If an address needs SMTPUTF8 but the server does not support it, the message
+If the message needs SMTPUTF8 but the server does not support it, the message
 cannot be sent (RFC 6531, section 3.2), and an exception is thrown before any
 command is sent to the server. This is also the case if the server does not
 announce the 8BITMIME extension, which RFC 6531 requires along with SMTPUTF8:
@@ -684,11 +686,22 @@ data, the message cannot be sent, and
 {\vcode vmime::net::smtp::SMTP8BITMIMEExtensionNotSupportedException} is thrown
 before any command is sent to the server (as when the conversion is disabled).
 
-However, some messages contain 8-bit data in parts which are not declared as
-such, and raw message data is not parsed. So, if a message has not been
-declared as 8-bit, its data is checked while it is sent, and an exception is
-thrown if it contains 8-bit data: the message is not delivered, and you have
-to send it again, declared as 8-bit with the SMTP send options:
+Some messages also contain 8-bit data in parts declared as 7bit, as sent by
+some old mailers. So, before anything is sent, VMime checks the data of the
+parts of a message object. Such parts are declared as 8bit in the message sent
+(RFC 2045, section 6.2), and so are the multiparts which contain them, or they
+are converted if the server does not support 8BITMIME. The parts encoded in
+Quoted-Printable or Base64 whose data is not valid (8-bit data, or long lines)
+are decoded, then encoded again. This is done in a copy of the message, which
+shares the data of the parts: the message object itself is not modified.
+
+The parts of a {\vcode multipart/signed} are never modified, as the signature
+would not be valid anymore (RFC 1847, section 2.1). Neither are
+{\vcode message/partial} and {\vcode message/external-body} parts declared as
+8bit, which RFC 2046 forbids. If such a part declared as 7bit contains 8-bit
+data, an exception is thrown before any command is sent to the server (as when
+the conversion is disabled, see below), and you can send the message as is,
+declared as 8-bit with the SMTP send options:
 
 \begin{lstlisting}
 try {
@@ -704,21 +717,30 @@ try {
 }
 \end{lstlisting}
 
-If the server supports the CHUNKING extension, the transfer is cancelled
-before any 8-bit data is sent, and the connection remains usable. Otherwise,
-raw message data is sent with the DATA command, whose transfer cannot be
-cancelled: the connection is closed, and you have to connect again (a message
-object is generated before it is sent in this case, so it is declared as
-8-bit if needed, and this exception is not thrown). To send a message object
-again, it must also be generated again, which is not possible if the data of
-a part can only be read once (eg. from a socket).
+The data of a part which can only be read once (eg. from a socket) is not read
+before it is sent. If such a part is declared as 7bit or 8bit, it may contain
+8-bit data: the message is declared as 8-bit if the server supports 8BITMIME,
+which RFC 6152 allows, and otherwise the part is converted to 7-bit data. Such
+a message object can only be sent once: if you send it again,
+{\vcode vmime::exceptions::illegal\_state} is thrown before any command is
+sent, as the data of the part has already been read (if its length was given
+to the content handler, see section \ref{section_content_handlers}).
+
+Raw message data is not parsed. So, if it has not been declared as 8-bit, it
+is checked while it is sent, and {\vcode SMTPUndeclared8bitDataException} is
+thrown if it contains 8-bit data: the message is not delivered, and you have to
+send it again, declared as 8-bit as above. If the server supports the CHUNKING
+extension, the transfer is cancelled before any 8-bit data is sent, and the
+connection remains usable. Otherwise, the data is sent with the DATA command,
+whose transfer cannot be cancelled: the connection is closed, and you have to
+connect again.
 
 Previous versions of VMime sent raw data which contains 8-bit data without
 declaring it, which RFC 6152 forbids. If you send raw messages which may
 contain 8-bit data (for example, messages received from another server),
 declare them as 8-bit from the start, with {\vcode options.set8bitMessage(true)}.
 
-Binary data (NUL, or lines longer than 998 octets) is not allowed in 7-bit
+Binary data (NUL, or lines longer than 998 bytes) is not allowed in 7-bit
 and 8-bit data (RFC 2045). A message which contains binary data, like a part
 with the {\vcode binary} encoding, must be declared with {\vcode BODY=BINARYMIME},
 which needs the BINARYMIME extension, and can only be used with the CHUNKING
@@ -730,9 +752,10 @@ sent as is are converted: the parts declared as binary are encoded in Base64,
 which keeps their data as is, and the parts declared as 7bit or 8bit which
 contain binary data are encoded in Quoted-Printable (text) or Base64. The
 latter are converted even if BINARYMIME can be used, as they are not valid.
-The conversion is done in a copy of the message, which shares the data of the
-parts: the message object itself is not modified. A {\vcode message/rfc822}
-part cannot be encoded: if it contains binary data, and BINARYMIME cannot be
+As for 8-bit data, the conversion is done in a copy of the message, and the
+parts of a {\vcode multipart/signed} are never converted. A
+{\vcode message/rfc822} part cannot be encoded: if it contains binary data,
+and BINARYMIME cannot be
 used, {\vcode vmime::net::smtp::SMTPBINARYMIMEExtensionNotSupportedException}
 is thrown. You can disable the conversion, so that an exception is thrown
 instead:
@@ -749,6 +772,14 @@ command is sent if BINARYMIME cannot be used. Otherwise, as for 8-bit data,
 the data is checked while it is sent, and
 {\vcode vmime::net::smtp::SMTPUndeclaredBinaryDataException} is thrown if it
 contains binary data (or the exception above, if BINARYMIME cannot be used).
+This is also the case for the parts of a message object which can only be read
+once.
+
+Header fields cannot contain binary data, even with BINARYMIME, which is only
+about the body: a header line longer than 998 bytes which cannot be folded
+(eg. a very long \emph{Message-ID}) cannot be sent (RFC 5322, section 2.1.1),
+and {\vcode vmime::exceptions::invalid\_argument} is thrown before any command
+is sent.
 
 The size of raw message data is declared to the server, if it supports the
 SIZE extension, and this size should not be lower than the actual size (RFC
