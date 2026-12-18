@@ -211,7 +211,7 @@ const char* SMTPDSNExtensionNotSupportedException::name() const throw() {
 SMTPUTF8ExtensionNotSupportedException::SMTPUTF8ExtensionNotSupportedException(const exception& other)
 	: SMTPExtensionNotSupportedException(
 		"RFC-6531 SMTPUTF8 extension is not supported by the SMTP server, "
-		"but is needed for non-ASCII addresses.", other) {
+		"but is needed for non-ASCII addresses or header fields.", other) {
 
 }
 

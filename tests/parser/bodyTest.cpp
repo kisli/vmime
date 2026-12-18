@@ -248,57 +248,6 @@ VMIME_TEST_SUITE_BEGIN(bodyTest)
 		VASSERT_EQ("1", generateWith(*p->getBody(), ctx).length(), p->getBody()->getGeneratedSize(ctx));
 	}
 
-	// Input stream which can only be read once, and counts the bytes read
-	class readOnceInputStream : public vmime::utility::inputStream {
-
-	public:
-
-		readOnceInputStream(const vmime::string& data)
-			: m_data(data),
-			  m_pos(0) {
-
-		}
-
-		bool eof() const override {
-
-			return m_pos >= m_data.length();
-		}
-
-		void reset() override {
-
-			// Not supported
-		}
-
-		size_t read(vmime::byte_t* const data, const size_t count) override {
-
-			const size_t n = std::min(count, m_data.length() - m_pos);
-
-			std::copy(m_data.begin() + m_pos, m_data.begin() + m_pos + n, data);
-			m_pos += n;
-
-			return n;
-		}
-
-		size_t skip(const size_t count) override {
-
-			const size_t n = std::min(count, m_data.length() - m_pos);
-
-			m_pos += n;
-
-			return n;
-		}
-
-		size_t getPosition() const {
-
-			return m_pos;
-		}
-
-	private:
-
-		const vmime::string m_data;
-		size_t m_pos;
-	};
-
 	// Contents which can only be read once are not read to compute their
 	// size: it is estimated from their length
 	void testGetGeneratedSize_NotBuffered() {
