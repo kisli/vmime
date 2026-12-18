@@ -29,6 +29,12 @@
 
 #include "vmime/utility/childProcess.hpp"
 
+#include <cerrno>
+#include <cstdlib>
+
+#include <signal.h>
+#include <unistd.h>
+
 
 VMIME_TEST_SUITE_BEGIN(posixChildProcessTest)
 
@@ -42,6 +48,8 @@ VMIME_TEST_SUITE_BEGIN(posixChildProcessTest)
 		VMIME_TEST(testSignal)
 		VMIME_TEST(testExecFailure)
 		VMIME_TEST(testWaitWithoutStart)
+		VMIME_TEST(testDestroyWhileRunning)
+		VMIME_TEST(testWriteAfterStdInClosed)
 	VMIME_TEST_LIST_END
 
 
@@ -73,6 +81,18 @@ VMIME_TEST_SUITE_BEGIN(posixChildProcessTest)
 		}
 
 		return data;
+	}
+
+	static vmime::string readLine(vmime::utility::inputStream& is) {
+
+		vmime::string line;
+		vmime::byte_t c;
+
+		while (is.read(&c, 1) == 1 && c != '\n') {
+			line += static_cast <char>(c);
+		}
+
+		return line;
 	}
 
 	static vmime::string getExceptionMessage(vmime::utility::childProcess& proc) {
@@ -210,6 +230,90 @@ VMIME_TEST_SUITE_BEGIN(posixChildProcessTest)
 	void testWaitWithoutStart() {
 
 		vmime::shared_ptr <vmime::utility::childProcess> proc = createProcess("/bin/sh");
+
+		VASSERT_NO_THROW("wait", proc->waitForFinish());
+	}
+
+	void testDestroyWhileRunning() {
+
+		// File which the child process creates when it reads end-of-file
+		char marker[] = "/tmp/vmime-posixChildProcessTest-XXXXXX";
+		const int fd = ::mkstemp(marker);
+
+		VASSERT("mkstemp", fd != -1);
+
+		::close(fd);
+		::unlink(marker);
+
+		vmime::shared_ptr <vmime::utility::childProcess> proc = createProcess("/bin/sh");
+
+		std::vector <vmime::string> args =
+			shellArgs("echo $$; cat > /dev/null; touch \"$1\"");
+
+		args.push_back("sh");
+		args.push_back(marker);
+
+		proc->start(
+			args,
+			vmime::utility::childProcess::FLAG_REDIRECT_STDIN |
+			vmime::utility::childProcess::FLAG_REDIRECT_STDOUT
+		);
+
+		const pid_t pid = static_cast <pid_t>(std::atoi(readLine(*proc->getStdOut()).c_str()));
+
+		const vmime::string data = "partial data";
+		proc->getStdIn()->write(data.data(), data.length());
+
+		// Destroyed without calling waitForFinish(), as when an
+		// exception is thrown while writing the data
+		proc = vmime::null;
+
+		// The process was killed and waited for, and did not read end-of-file
+		const int killResult = ::kill(pid, 0);
+		const int killError = errno;
+
+		const bool eofRead = (::access(marker, F_OK) == 0);
+		::unlink(marker);
+
+		VASSERT_EQ("waited for", -1, killResult);
+		VASSERT_EQ("waited for (errno)", ESRCH, killError);
+		VASSERT_FALSE("end-of-file read", eofRead);
+	}
+
+	void testWriteAfterStdInClosed() {
+
+		vmime::shared_ptr <vmime::utility::childProcess> proc = createProcess("/bin/sh");
+
+		// The process closes its standard input without reading it, as
+		// a sendmail program which fails to connect to its relay
+		proc->start(
+			shellArgs("exec 0<&-; echo closed"),
+			vmime::utility::childProcess::FLAG_REDIRECT_STDIN |
+			vmime::utility::childProcess::FLAG_REDIRECT_STDOUT
+		);
+
+		VASSERT_EQ("closed", "closed", readLine(*proc->getStdOut()));
+
+		// Writing fails with an exception, instead of raising SIGPIPE,
+		// which would terminate the test program
+		const vmime::string data = "data";
+
+		VASSERT_THROW(
+			"write",
+			proc->getStdIn()->write(data.data(), data.length()),
+			vmime::exceptions::system_error
+		);
+
+		// No SIGPIPE is left pending, and the signal mask is restored
+		sigset_t pending, mask;
+		sigemptyset(&pending);
+		sigemptyset(&mask);
+
+		sigpending(&pending);
+		pthread_sigmask(SIG_SETMASK, NULL, &mask);
+
+		VASSERT_FALSE("SIGPIPE pending", sigismember(&pending, SIGPIPE) == 1);
+		VASSERT_FALSE("SIGPIPE blocked", sigismember(&mask, SIGPIPE) == 1);
 
 		VASSERT_NO_THROW("wait", proc->waitForFinish());
 	}

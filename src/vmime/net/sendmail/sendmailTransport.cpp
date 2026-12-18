@@ -186,6 +186,51 @@ void sendmailTransport::send(
 }
 
 
+#ifndef VMIME_BUILDING_DOC
+
+// Output stream which remembers whether writing to the underlying
+// stream failed
+class writeFailureDetectorOutputStream : public utility::outputStream {
+
+public:
+
+	writeFailureDetectorOutputStream(utility::outputStream& os)
+		: m_os(os),
+		  m_failed(false) {
+
+	}
+
+	bool hasFailed() const {
+
+		return m_failed;
+	}
+
+	void flush() {
+
+		m_os.flush();
+	}
+
+protected:
+
+	void writeImpl(const byte_t* const data, const size_t count) {
+
+		try {
+			m_os.write(data, count);
+		} catch (...) {
+			m_failed = true;
+			throw;
+		}
+	}
+
+private:
+
+	utility::outputStream& m_os;
+	bool m_failed;
+};
+
+#endif // VMIME_BUILDING_DOC
+
+
 void sendmailTransport::internalSend(
 	const std::vector <string>& args,
 	utility::inputStream& is,
@@ -202,7 +247,7 @@ void sendmailTransport::internalSend(
 	proc->start(args, utility::childProcess::FLAG_REDIRECT_STDIN);
 
 	// Copy message data from input stream to output pipe
-	utility::outputStream& os = *(proc->getStdIn());
+	writeFailureDetectorOutputStream os(*proc->getStdIn());
 
 	// Workaround for lame sendmail implementations that
 	// can't handle CRLF eoln sequences: we transform CRLF
@@ -211,7 +256,23 @@ void sendmailTransport::internalSend(
 
 	// TODO: remove 'Bcc:' field from message header
 
-	utility::bufferedStreamCopy(is, fos, size, progress);
+	try {
+
+		// If the copy fails, 'proc' kills sendmail when it is destroyed,
+		// before closing its standard input, so that nothing is sent
+		utility::bufferedStreamCopy(is, fos, size, progress);
+
+	} catch (exception&) {
+
+		// If writing failed, sendmail stopped reading (eg. it could not
+		// connect to its relay), so it is safe to wait for it: its exit
+		// status is more useful than "Broken pipe"
+		if (os.hasFailed()) {
+			proc->waitForFinish();
+		}
+
+		throw;
+	}
 
 	// Wait for sendmail to exit
 	proc->waitForFinish();

@@ -108,6 +108,58 @@ static string getPosixErrorMessage(const int num) {
 }
 
 
+// Writing to a pipe whose read end is closed (eg. the child process has
+// exited) raises SIGPIPE, which terminates the program by default. This
+// blocks SIGPIPE in the calling thread while it exists, so that write()
+// only fails with EPIPE, without changing the signal disposition of the
+// whole program.
+
+class posixSigPipeBlocker {
+
+public:
+
+	posixSigPipeBlocker() {
+
+		sigemptyset(&m_sigPipeSet);
+		sigaddset(&m_sigPipeSet, SIGPIPE);
+
+		pthread_sigmask(SIG_BLOCK, &m_sigPipeSet, &m_oldSigMask);
+
+		m_wasPending = isPending();
+	}
+
+	~posixSigPipeBlocker() {
+
+		pthread_sigmask(SIG_SETMASK, &m_oldSigMask, NULL);
+	}
+
+	// Discard the SIGPIPE raised by a write() which failed with EPIPE
+	// (unless one was already pending, to be delivered as usual)
+	void discardSignal() {
+
+		if (!m_wasPending && isPending()) {
+
+			int sig;
+			sigwait(&m_sigPipeSet, &sig);
+		}
+	}
+
+private:
+
+	static bool isPending() {
+
+		sigset_t pending;
+		sigemptyset(&pending);
+
+		return sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1;
+	}
+
+	sigset_t m_sigPipeSet;
+	sigset_t m_oldSigMask;
+	bool m_wasPending;
+};
+
+
 // Output stream adapter for POSIX pipe
 
 class outputStreamPosixPipeAdapter : public utility::outputStream {
@@ -128,9 +180,30 @@ protected:
 
 	void writeImpl(const byte_t* const data, const size_t count) {
 
-		if (::write(m_desc, data, count) == -1) {
-			const string errorMsg = getPosixErrorMessage(errno);
-			throw exceptions::system_error(errorMsg);
+		posixSigPipeBlocker sigPipeBlocker;
+
+		// write() may write only part of the data, if it is interrupted
+		// by a signal
+		size_t written = 0;
+
+		while (written < count) {
+
+			const ssize_t n = ::write(m_desc, data + written, count - written);
+
+			if (n == -1) {
+
+				const int error = errno;
+
+				if (error == EINTR) {
+					continue;
+				} else if (error == EPIPE) {
+					sigPipeBlocker.discardSignal();
+				}
+
+				throw exceptions::system_error(getPosixErrorMessage(error));
+			}
+
+			written += static_cast <size_t>(n);
 		}
 	}
 
@@ -336,6 +409,20 @@ posixChildProcess::posixChildProcess(const utility::file::path& path)
 
 
 posixChildProcess::~posixChildProcess() {
+
+	// If the process is still running (eg. an exception was thrown while
+	// writing to its standard input), kill it before closing the pipes:
+	// otherwise, it would read end-of-file as the normal end of its input
+	// (sendmail would send a truncated message). SIGKILL cannot be caught,
+	// so the process cannot read end-of-file after the signal.
+	if (m_pid != -1) {
+
+		::kill(m_pid, SIGKILL);
+
+		while (::waitpid(m_pid, NULL, 0) == -1 && errno == EINTR) {
+			;
+		}
+	}
 
 	if (m_stdInFd != -1) {
 		::close(m_stdInFd);
