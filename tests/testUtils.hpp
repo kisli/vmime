@@ -518,6 +518,31 @@ private:
 };
 
 
+/** Progress listener which records the notifications it receives, as
+  * strings: "start 100", "progress 50/100" and "stop 100".
+  */
+class recordingProgressListener : public vmime::utility::progressListener {
+
+public:
+
+	void start(const size_t predictedTotal);
+	void progress(const size_t current, const size_t currentTotal);
+	void stop(const size_t total);
+
+	const std::vector <vmime::string>& getNotifications() const;
+
+	/** Returns the notifications received, separated by ", ".
+	  *
+	  * @return notifications received (eg. "start 100, progress 100/100, stop 100")
+	  */
+	vmime::string toString() const;
+
+private:
+
+	std::vector <vmime::string> m_notifications;
+};
+
+
 /** Sets a global C++ locale which groups digits when formatting
   * numbers (eg. "12 288"), and restores the previous global locale
   * on destruction. Used to check that numbers are formatted with

@@ -47,9 +47,11 @@ public:
 	/** Creates a new content handler using an input stream.
 	  *
 	  * @param is input stream from which data will be obtained
-	  * @param length expected stream length. May be zero, but it is highly
-	  * recommended to set this parameter to take part of some optimizations
-	  * and features (eg. SMTP CHUNKING/SIZE extension).
+	  * @param length lenght of the data of the stream, in bytes, or 0 if it
+	  * is not known. It should be given: the size of a message can then be
+	  * computed without reading data which can only be read once (eg. for
+	  * the SMTP SIZE extension), and such data is known to have been read
+	  * (see isConsumed()).
 	  * @param enc set to anything other than NO_ENCODING if the data obtained
 	  * from the stream is already encoded with the specified encoding
 	  *
@@ -71,9 +73,8 @@ public:
 	/** Sets the data managed by this content handler.
 	  *
 	  * @param is input stream from which data will be obtained
-	  * @param length expected stream length. May be zero, but it is highly
-	  * recommended to set this parameter to take part of some optimizations
-	  * and features (eg. SMTP CHUNKING/SIZE extension).
+	  * @param length length of the data of the stream, in bytes, or 0 if it
+	  * is not known (see the constructor)
 	  * @param enc set to anything other than NO_ENCODING if the data obtained
 	  * from the stream is already encoded with the specified encoding
 	  */

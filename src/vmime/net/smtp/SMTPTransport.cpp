@@ -47,10 +47,8 @@
 #include "vmime/utility/outputStreamSocketAdapter.hpp"
 #include "vmime/utility/outputStreamStringAdapter.hpp"
 #include "vmime/utility/streamUtils.hpp"
-#include "vmime/utility/outputStreamAdapter.hpp"
-#include "vmime/utility/inputStreamStringAdapter.hpp"
 #include "vmime/utility/details/bufferedOutputStream.hpp"
-#include "vmime/utility/details/classicOStringStream.hpp"
+#include "vmime/utility/details/progressOutputStream.hpp"
 
 
 namespace vmime {
@@ -304,6 +302,26 @@ namespace {
 		for (size_t i = 0 ; i < bdy->getPartCount() ; ++i) {
 			generateHeaders(*bdy->getPartAt(i), ctx, os);
 		}
+	}
+
+
+	// Size of a message to declare in the MAIL command, or 0 if it is not
+	// known. It should usually be larger than the actual size, if it is not
+	// equal to it (RFC 1870, section 6), wich cannot be known for contents
+	// which can only be read once, and whose length is not known (0): then,
+	// no size is declared, which RFC 1870 allows (section 7)
+	size_t getMessageSize(const shared_ptr <vmime::message>& msg, const generationContext& ctx) {
+
+		for (const leafPart& leaf : getLeafParts(msg)) {
+
+			const shared_ptr <const contentHandler> contents = leaf.part->getBody()->getContents();
+
+			if (!contents->isBuffered() && contents->getLength() == 0) {
+				return 0;
+			}
+		}
+
+		return msg->getGeneratedSize(ctx);
 	}
 
 
@@ -1103,6 +1121,11 @@ void SMTPTransport::send(
 	const SMTPCommand::BodyType bodyType =
 		getBodyType(utf8, /* has8bitData */ false, /* hasBinaryData */ false, options);
 
+	const std::function <void (utility::outputStream&)> writeData =
+		[&is](utility::outputStream& os) {
+			utility::bufferedStreamCopy(is, os);
+		};
+
 	// Send the data by chunks if possible: unlike with DATA, the transfer
 	// can then be cancelled without closing the connection
 	if (canUseChunking()) {
@@ -1111,10 +1134,7 @@ void SMTPTransport::send(
 
 		// Binary data is sent as is (RFC 3030, section 3)
 		sendChunks(
-			[&is, size](utility::outputStream& os) {
-				utility::bufferedStreamCopy(is, os, size, NULL);
-			},
-			size, progress, bodyType,
+			writeData, size, progress, bodyType,
 			/* canonicalize */ bodyType != SMTPCommand::BODY_BINARYMIME
 		);
 
@@ -1122,24 +1142,28 @@ void SMTPTransport::send(
 
 		sendEnvelope(expeditor, recipients, sender, utf8, bodyType, /* sendDATACommand */ true, size, options);
 
-		sendData(is, size, progress, bodyType, /* canonicalize */ true);
+		sendData(writeData, size, progress, bodyType, /* canonicalize */ true);
 	}
 }
 
 
 void SMTPTransport::sendData(
-	utility::inputStream& is,
+	const std::function <void (utility::outputStream&)>& writeData,
 	const size_t size,
 	utility::progressListener* progress,
 	const SMTPCommand::BodyType bodyType,
 	const bool canonicalize
 ) {
 
+	size_t dataSize = 0;
+
 	// If an error occurs while sending the message data (network error, but
-	// also eg. error while reading the input stream, or undeclared 8-bit or
-	// binary data), the server still expects the end of the data, so the
-	// connection is not usable anymore: close it, without sending the
-	// end-of-data delimiter (the incomplete message must not be delivered)
+	// also eg. error while reading the input stream or generating the message,
+	// or undeclared 8-bit or binary data), the server still expect the end
+	// of the data, so the connection is not usable anymore: close it, without
+	// sending the end-of-data delimiter, so that the server cancels the
+	// transaction (RFC 5321, section 4.1.1.10): the incomplete message must
+	// not be delivered
 	try {
 
 		utility::outputStreamSocketAdapter sos(*m_connection->getSocket());
@@ -1161,7 +1185,13 @@ void SMTPTransport::sendData(
 			dataStream, bodyType, m_connection->hasExtension("8BITMIME"), canUseBinaryMIME()
 		);
 
-		utility::bufferedStreamCopy(is, checkingStream, size, progress);
+		// Progress of the message data, not counting the dots doubled
+		utility::details::progressOutputStream progressStream(checkingStream, progress, size);
+
+		writeData(progressStream);
+
+		progressStream.stop();
+		dataSize = progressStream.getCount();
 
 		// Send end-of-data delimiter, with the end of the data: its first
 		// CRLF is the one which ends the last line of the data, or the DATA
@@ -1179,7 +1209,7 @@ void SMTPTransport::sendData(
 	}
 
 	if (m_connection->getTracer()) {
-		m_connection->getTracer()->traceSendBytes(size);
+		m_connection->getTracer()->traceSendBytes(dataSize);
 		m_connection->getTracer()->traceSend(".");
 	}
 
@@ -1266,39 +1296,34 @@ void SMTPTransport::send(
 		options
 	);
 
-	// If CHUNKING is not supported, generate the message to a temporary
-	// buffer then send it after the DATA command
-	if (!canUseChunking()) {
+	// Size declared in the MAIL command, and total notified to the progress
+	// listener: it is only computed if needed, as contents may be read again
+	// to compute it
+	const size_t msgSize =
+		(m_connection->hasExtension("SIZE") || progress) ? getMessageSize(msgToSend, ctx) : 0;
 
-		utility::details::classicOStringStream oss;
-		utility::outputStreamAdapter ossAdapter(oss);
-
-		msgToSend->generate(ctx, ossAdapter);
-
-		const string& str(oss.str());
-
-		utility::inputStreamStringAdapter isAdapter(str);
-
-		sendEnvelope(expeditor, recipients, sender, utf8, bodyType, /* sendDATACommand */ true, str.length(), options);
-
-		// The generated message already has canonical line endings
-		sendData(isAdapter, str.length(), progress, bodyType, /* canonicalize */ false);
-		return;
-	}
-
-	// Send message envelope
-	const size_t msgSize = msgToSend->getGeneratedSize(ctx);
-
-	sendEnvelope(expeditor, recipients, sender, utf8, bodyType, /* sendDATACommand */ false, msgSize, options);
+	// The message is generated while it is sent, rather then in memory
+	// before, so that a large message is not held in memory: the contents
+	// which can only be read once (eg. from a socket) are only read then
+	const std::function <void (utility::outputStream&)> writeMessage =
+		[&msgToSend, &ctx](utility::outputStream& os) {
+			msgToSend->generate(ctx, os);
+		};
 
 	// The generated message already has canonical line endings, and
 	// binary data must not be altered
-	sendChunks(
-		[&msgToSend, &ctx](utility::outputStream& os) {
-			msgToSend->generate(ctx, os);
-		},
-		msgSize, progress, bodyType, /* canonicalize */ false
-	);
+	if (canUseChunking()) {
+
+		sendEnvelope(expeditor, recipients, sender, utf8, bodyType, /* sendDATACommand */ false, msgSize, options);
+
+		sendChunks(writeMessage, msgSize, progress, bodyType, /* canonicalize */ false);
+
+	} else {
+
+		sendEnvelope(expeditor, recipients, sender, utf8, bodyType, /* sendDATACommand */ true, msgSize, options);
+
+		sendData(writeMessage, msgSize, progress, bodyType, /* canonicalize */ false);
+	}
 }
 
 

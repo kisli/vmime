@@ -132,10 +132,12 @@ vmime::string getTestMessageAttachment();
 /** Waits until the message with the given identifier (see makeTestMessage())
   * is delivered to the INBOX of the default account, then deletes it.
   *
+  * @param id identifier of the message
+  * @param wait if false, the INBOX is only searched once, without waiting
   * @return raw data of the message, or an empty string if it is not
-  * delivered within 10 seconds
+  * delivered within 10 seconds (or at once, if wait is false)
   */
-vmime::string fetchDeliveredMessage(const vmime::string& id);
+vmime::string fetchDeliveredMessage(const vmime::string& id, const bool wait = true);
 
 
 #endif // VMIME_TESTS_INTEGRATION_INTEGRATIONTESTUTILS_HPP_INCLUDED

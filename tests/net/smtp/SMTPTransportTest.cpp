@@ -35,6 +35,8 @@
 #include "vmime/security/sasl/OAuth2SASLAuthenticator.hpp"
 #include "vmime/security/sasl/OAuthBearerSASLMechanism.hpp"
 
+#include <algorithm>
+
 
 /** SMTP test server which simulates a network failure.
   *
@@ -756,7 +758,14 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VMIME_TEST(testCanonicalLineEndings)
 		VMIME_TEST(testEndOfData)
 		VMIME_TEST(testDataSentInBlocks)
+		VMIME_TEST(testDotStuffing_Message)
+		VMIME_TEST(testProgress_Message)
+		VMIME_TEST(testProgress_RawData)
+		VMIME_TEST(testTracer_RawData)
+		VMIME_TEST(testReadOnceContents_encoded)
 		VMIME_TEST(testSize_NotLowerThanActual)
+		VMIME_TEST(testSize_UnknownLength)
+		VMIME_TEST(testSize_NotComputedIfNotNeeded)
 		VMIME_TEST(testExtensionKeywordsCase)
 		VMIME_TEST(testRejectedRecipient)
 		VMIME_TEST(testRejectedRecipient_DATAAccepted)
@@ -770,6 +779,7 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VMIME_TEST(testConnectionLostDuringChunking)
 		VMIME_TEST(testInputStreamErrorDuringData)
 		VMIME_TEST(testInputStreamErrorDuringChunking)
+		VMIME_TEST(testGenerationErrorDuringData)
 		VMIME_TEST(testGenerationErrorDuringChunking)
 		VMIME_TEST(testSASLInitialResponse)
 		VMIME_TEST(testSASLInitialResponse_MaxLength)
@@ -1383,7 +1393,8 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 	}
 
 	static vmime::shared_ptr <vmime::net::transport> create8bitTransport(
-		const std::vector <vmime::string>& extensions
+		const std::vector <vmime::string>& extensions,
+		const vmime::shared_ptr <vmime::net::tracerFactory>& tracerFactory = vmime::null
 	) {
 
 		eightBitSMTPTestSocket::reset(extensions);
@@ -1395,6 +1406,10 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 
 		tr->setSocketFactory(vmime::make_shared <testSocketFactory <eightBitSMTPTestSocket> >());
 		tr->setTimeoutHandlerFactory(vmime::make_shared <testTimeoutHandlerFactory>());
+
+		if (tracerFactory) {
+			tr->setTracerFactory(tracerFactory);
+		}
 
 		tr->connect();
 
@@ -3001,11 +3016,19 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		return true;
 	}
 
-	// Send a message with CHUNKING, and return the size declared in the
-	// MAIL command and the size actually sent
-	static std::pair <size_t, size_t> sendAndGetSizes(const vmime::shared_ptr <vmime::message>& msg) {
+	// Send a message with CHUNKING or with DATA, and return the size declared
+	// in the MAIL command and the size actually sent
+	static std::pair <size_t, size_t> sendAndGetSizes(
+		const vmime::shared_ptr <vmime::message>& msg,
+		const bool chunking
+	) {
 
-		vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport({ "8BITMIME", "CHUNKING", "SIZE" });
+		vmime::shared_ptr <vmime::net::transport> tr =
+			create8bitTransport(
+				chunking ?
+					std::vector <vmime::string>({ "8BITMIME", "CHUNKING", "SIZE" }) :
+					std::vector <vmime::string>({ "8BITMIME", "SIZE" })
+			);
 
 		tr->send(msg);
 
@@ -3031,15 +3054,6 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 			body += "Line\n";
 		}
 
-		const std::pair <size_t, size_t> sizes = sendAndGetSizes(create8bitTestMessage("7bit", body));
-
-		VASSERT(
-			"Declared " + std::to_string(sizes.first) + ", actual " + std::to_string(sizes.second),
-			sizes.first >= sizes.second
-		);
-
-		VASSERT_EQ("exact", sizes.second, sizes.first);
-
 		// Attachment encoded in Base64 by VMime, with lines cut
 		vmime::string data;
 
@@ -3059,14 +3073,158 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 			)
 		);
 
-		const std::pair <size_t, size_t> sizes2 = sendAndGetSizes(mb.construct());
+		const vmime::shared_ptr <vmime::message> messages[2] = {
+			create8bitTestMessage("7bit", body),
+			mb.construct()
+		};
 
-		VASSERT(
-			"Declared " + std::to_string(sizes2.first) + ", actual " + std::to_string(sizes2.second),
-			sizes2.first >= sizes2.second
-		);
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
 
-		VASSERT_EQ("exact 2", sizes2.second, sizes2.first);
+			for (int i = 0 ; i < 2 ; ++i) {
+
+				const std::string label =
+					std::string(chunking ? "BDAT" : "DATA") + ", message " + std::to_string(i + 1);
+
+				const std::pair <size_t, size_t> sizes = sendAndGetSizes(messages[i], chunking);
+
+				VASSERT(
+					label + ": declared " + std::to_string(sizes.first) +
+						", actual " + std::to_string(sizes.second),
+					sizes.first >= sizes.second
+				);
+
+				VASSERT_EQ(label + ": exact", sizes.second, sizes.first);
+			}
+		}
+	}
+
+	// The size of a message cannot be known before it is sent if the contents
+	// of a part can only be read once, and their length is not known (0): no
+	// size is declared (RFC 1870, section 7), rather than a size lower than
+	// the actual size (RFC 1870, section 6)
+	void testSize_UnknownLength() {
+
+		const vmime::string data = "SGVsbG8gV29ybGQh\r\n";  // "Hello World!"
+
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			for (const size_t length : { static_cast <size_t>(0), data.length() }) {
+
+				const std::string label =
+					std::string(chunking ? "BDAT" : "DATA") + ", length " + std::to_string(length);
+
+				vmime::shared_ptr <vmime::message> msg = createMIMETestMessage(
+					"Content-Type: application/octet-stream\r\n"
+					"Content-Transfer-Encoding: base64\r\n"
+					"\r\n"
+				);
+
+				msg->getBody()->setContents(
+					vmime::make_shared <vmime::streamContentHandler>(
+						vmime::make_shared <readOnceInputStream>(data),
+						length, vmime::encoding(vmime::encodingTypes::BASE64)
+					)
+				);
+
+				vmime::shared_ptr <vmime::net::transport> tr =
+					create8bitTransport(
+						chunking ?
+							std::vector <vmime::string>({ "CHUNKING", "SIZE" }) :
+							std::vector <vmime::string>({ "SIZE" })
+					);
+
+				tr->send(msg);
+
+				const vmime::string& mail = eightBitSMTPTestSocket::getCommands().at(0);
+				const std::vector <vmime::string>& messages = eightBitSMTPTestSocket::getMessages();
+
+				VASSERT_EQ(label + ": delivered", 1, messages.size());
+				VASSERT_EQ(label + ": data", "Hello World!", parseReceivedMessage(messages[0]).second);
+
+				if (length == 0) {
+					VASSERT_EQ(label + ": no SIZE", vmime::string::npos, mail.find(" SIZE="));
+				} else {
+					VASSERT_NEQ(label + ": SIZE", vmime::string::npos, mail.find(" SIZE=" + std::to_string(messages[0].length())));
+				}
+			}
+		}
+	}
+
+
+	/** Input stream which can be read again, and counts the number of
+	  * times it is read from the start.
+	  */
+	class resetCountingInputStream : public vmime::utility::inputStreamStringAdapter {
+
+	public:
+
+		resetCountingInputStream(const vmime::string& data)
+			: vmime::utility::inputStreamStringAdapter(data),
+			  m_resetCount(0) {
+
+		}
+
+		void reset() override {
+
+			++m_resetCount;
+
+			vmime::utility::inputStreamStringAdapter::reset();
+		}
+
+		size_t getResetCount() const {
+
+			return m_resetCount;
+		}
+
+	private:
+
+		size_t m_resetCount;
+	};
+
+	// The size of a message is not computed if it is not needed (the server
+	// does not support the SIZE extension, and no progress listener is
+	// given), as the contents of the parts may be read to compute it
+	void testSize_NotComputedIfNotNeeded() {
+
+		const vmime::string data = "SGVsbG8gV29ybGQh\r\n";  // "Hello World!"
+
+		size_t readCount[2];
+
+		for (int size = 0 ; size < 2 ; ++size) {
+
+			const std::string label = size ? "SIZE" : "no SIZE";
+
+			vmime::shared_ptr <resetCountingInputStream> is =
+				vmime::make_shared <resetCountingInputStream>(data);
+
+			vmime::shared_ptr <vmime::message> msg = createMIMETestMessage(
+				"Content-Type: application/octet-stream\r\n"
+				"Content-Transfer-Encoding: base64\r\n"
+				"\r\n"
+			);
+
+			msg->getBody()->setContents(
+				vmime::make_shared <vmime::streamContentHandler>(
+					is, data.length(), vmime::encoding(vmime::encodingTypes::BASE64)
+				)
+			);
+
+			vmime::shared_ptr <vmime::net::transport> tr =
+				create8bitTransport(
+					size ? std::vector <vmime::string>({ "SIZE" }) : std::vector <vmime::string>()
+				);
+
+			tr->send(msg);
+
+			const std::vector <vmime::string>& messages = eightBitSMTPTestSocket::getMessages();
+
+			VASSERT_EQ(label + ": delivered", 1, messages.size());
+			VASSERT_EQ(label + ": data", "Hello World!", parseReceivedMessage(messages[0]).second);
+
+			readCount[size] = is->getResetCount();
+		}
+
+		VASSERT_EQ("Read to compute the size", readCount[0] + 1, readCount[1]);
 	}
 
 	// Lines are sent with CRLF (RFC 5321, section 2.3.8), whatever the
@@ -3170,15 +3328,13 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 	// rather than in many small writes (eg. for each dot doubled)
 	void testDataSentInBlocks() {
 
-		// Lines which start with a dot: the dots are doubled
+		// Lines which start with a dot: the dots are doubled (and the server
+		// removes them, otherwise the lines would be received without dots)
 		{
 			vmime::string data = "Subject: Test\r\n\r\n";
-			vmime::string expected = data;
 
 			for (int i = 0 ; i < 1000 ; ++i) {
-
 				data += ".x\r\n";
-				expected += "..x\r\n";
 			}
 
 			vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport({});
@@ -3188,7 +3344,7 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 			const std::vector <vmime::string>& messages = eightBitSMTPTestSocket::getMessages();
 
 			VASSERT_EQ("1.1", 1, messages.size());
-			VASSERT_EQ("1.2", expected, messages[0]);
+			VASSERT_EQ("1.2", data, messages[0]);
 			VASSERT_EQ("1.3", 1, eightBitSMTPTestSocket::getDataWriteCount());
 		}
 
@@ -3212,6 +3368,288 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 			VASSERT_EQ("2.1", 1, messages.size());
 			VASSERT_EQ("2.2", data, messages[0]);
 			VASSERT_EQ("2.3", expectedWrites, eightBitSMTPTestSocket::getDataWriteCount());
+		}
+
+		// Message object, generated in many small writes (eg. 4 bytes at a
+		// time by the Base64 encoder) while it is sent
+		{
+			vmime::string data;
+
+			for (size_t i = 0 ; i < 200000 ; ++i) {
+				data += static_cast <char>((i * 7919) % 256);
+			}
+
+			vmime::shared_ptr <vmime::message> msg = createMIMETestMessage(
+				"Content-Type: application/octet-stream\r\n"
+				"\r\n"
+			);
+
+			msg->getBody()->setContents(vmime::make_shared <vmime::stringContentHandler>(data));
+			msg->getHeader()->ContentTransferEncoding()->setValue(vmime::encoding(vmime::encodingTypes::BASE64));
+
+			vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport({});
+
+			tr->send(msg);
+
+			const std::vector <vmime::string>& messages = eightBitSMTPTestSocket::getMessages();
+
+			VASSERT_EQ("3.1", 1, messages.size());
+			VASSERT_EQ("3.2", data, parseReceivedMessage(messages[0]).second);
+
+			const size_t expectedWrites = (messages[0].length() + 3 + 65535) / 65536;
+
+			VASSERT_EQ("3.3", expectedWrites, eightBitSMTPTestSocket::getDataWriteCount());
+		}
+	}
+
+	// The dots wich start the lines of a message object are doubled while
+	// it is generated (RFC 5321, section 4.5.2), also at the start of the
+	// body, which is written separately from the header: the message
+	// received with DATA is the one received with BDAT, which sends the
+	// data as is, with CRLF added if needed (RFC 5321, section 4.1.1.4)
+	void testDotStuffing_Message() {
+
+		const std::vector <std::pair <vmime::string, vmime::string> > bodies = {
+			{ ".x\r\n.\r\n..\r\nx.\r\n", "" },
+			{ ".x\r\n.", "\r\n" }
+		};
+
+		for (size_t i = 0 ; i < bodies.size() ; ++i) {
+
+			const std::string label = "Message " + std::to_string(i + 1);
+
+			vmime::shared_ptr <vmime::message> msg = create8bitTestMessage("7bit", bodies[i].first);
+
+			// Otherwise, a new date and message id would be added at each sending
+			msg->getHeader()->Date()->setValue(vmime::datetime("Wed, 25 Nov 2026 12:00:00 +0100"));
+			msg->getHeader()->MessageId()->setValue(vmime::messageId("<test@test.vmime.org>"));
+
+			vmime::string received[2];
+
+			for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+				vmime::shared_ptr <vmime::net::transport> tr =
+					create8bitTransport(
+						chunking ? std::vector <vmime::string>({ "CHUNKING" }) : std::vector <vmime::string>()
+					);
+
+				tr->send(msg);
+
+				received[chunking] = eightBitSMTPTestSocket::getMessages().at(0);
+			}
+
+			VASSERT(label + ": body", received[1].find("\r\n\r\n" + bodies[i].first) != vmime::string::npos);
+			VASSERT_EQ(label, received[1] + bodies[i].second, received[0]);
+		}
+	}
+
+	// The progress of the sending of a message object is notified while it
+	// is generated, by blocks rather than for each write (eg. 4 bytes at a
+	// time by the Base64 encoder), with the size of the message as total
+	void testProgress_Message() {
+
+		vmime::string data;
+
+		for (size_t i = 0 ; i < 200000 ; ++i) {
+			data += static_cast <char>((i * 7919) % 256);
+		}
+
+		vmime::shared_ptr <vmime::message> msg = createMIMETestMessage(
+			"Content-Type: application/octet-stream\r\n"
+			"\r\n"
+		);
+
+		msg->getBody()->setContents(vmime::make_shared <vmime::stringContentHandler>(data));
+		msg->getHeader()->ContentTransferEncoding()->setValue(vmime::encoding(vmime::encodingTypes::BASE64));
+
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "BDAT" : "DATA";
+
+			vmime::shared_ptr <vmime::net::transport> tr =
+				create8bitTransport(
+					chunking ?
+						std::vector <vmime::string>({ "CHUNKING", "SIZE" }) :
+						std::vector <vmime::string>({ "SIZE" })
+				);
+
+			recordingProgressListener listener;
+
+			tr->send(msg, &listener);
+
+			// The size declared is the actual size (see testSize_NotLowerThanActual)
+			const vmime::string& mail = eightBitSMTPTestSocket::getCommands().at(0);
+			const size_t pos = mail.find(" SIZE=");
+
+			VASSERT(label + ": SIZE", pos != vmime::string::npos);
+
+			const vmime::string size = mail.substr(pos + 6);
+			const std::vector <vmime::string>& notifications = listener.getNotifications();
+
+			VASSERT(label + ": count " + listener.toString(), notifications.size() >= 3);
+			VASSERT_EQ(label + ": start", "start " + size, notifications.front());
+			VASSERT_EQ(label + ": last progress", "progress " + size + "/" + size, notifications[notifications.size() - 2]);
+			VASSERT_EQ(label + ": stop", "stop " + size, notifications.back());
+
+			VASSERT(
+				label + ": by blocks: " + listener.toString(),
+				notifications.size() <= std::stoul(size) / 65536 + 3
+			);
+		}
+	}
+
+	// The progress of the sending of raw data is notified with the size
+	// given as total, or with the size of the data if it is greater (eg.
+	// if the size given is 0, as it is not known)
+	void testProgress_RawData() {
+
+		const vmime::string data = "Subject: Test\r\n\r\nHello\r\n";
+
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "BDAT" : "DATA";
+
+			for (const size_t size : { data.length(), static_cast <size_t>(0) }) {
+
+				vmime::shared_ptr <vmime::net::transport> tr =
+					create8bitTransport(
+						chunking ? std::vector <vmime::string>({ "CHUNKING" }) : std::vector <vmime::string>()
+					);
+
+				vmime::mailboxList recips;
+				recips.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+
+				vmime::utility::inputStreamStringAdapter is(data);
+				recordingProgressListener listener;
+
+				tr->send(vmime::mailbox("expediteur@test.vmime.org"), recips, is, size, &listener);
+
+				VASSERT_EQ(
+					label + ", size " + std::to_string(size),
+					"start " + std::to_string(size) + ", progress 24/24, stop 24",
+					listener.toString()
+				);
+			}
+		}
+	}
+
+	// The number of bytes of data traced is the number of bytes sent, even
+	// if the size given is not the actual size (eg. 0, if it is not known)
+	void testTracer_RawData() {
+
+		const vmime::string data = "Subject: Test\r\n\r\nHello\r\n";
+
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "BDAT" : "DATA";
+
+			vmime::shared_ptr <recordingTracerFactory> tracerFactory = vmime::make_shared <recordingTracerFactory>();
+
+			vmime::shared_ptr <vmime::net::transport> tr =
+				create8bitTransport(
+					chunking ? std::vector <vmime::string>({ "CHUNKING" }) : std::vector <vmime::string>(),
+					tracerFactory
+				);
+
+			vmime::mailboxList recips;
+			recips.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+
+			vmime::utility::inputStreamStringAdapter is(data);
+
+			tr->send(vmime::mailbox("expediteur@test.vmime.org"), recips, is, 0);
+
+			const std::vector <vmime::string>& lines = tracerFactory->getTracer()->getSentLines();
+
+			VASSERT(
+				label,
+				std::find(lines.begin(), lines.end(), "{...24 bytes of data...}") != lines.end()
+			);
+		}
+	}
+
+
+	/** Input stream which can only be read once, and records the commands
+	  * received by the test server when it is first read.
+	  */
+	class commandRecordingInputStream : public readOnceInputStream {
+
+	public:
+
+		commandRecordingInputStream(const vmime::string& data)
+			: readOnceInputStream(data),
+			  m_read(false) {
+
+		}
+
+		size_t read(vmime::byte_t* const data, const size_t count) override {
+
+			if (!m_read) {
+
+				m_commands = eightBitSMTPTestSocket::getCommands();
+				m_read = true;
+			}
+
+			return readOnceInputStream::read(data, count);
+		}
+
+		// Commands received by the server when the stream was first read
+		const std::vector <vmime::string>& getCommandsAtFirstRead() const {
+
+			return m_commands;
+		}
+
+	private:
+
+		bool m_read;
+		std::vector <vmime::string> m_commands;
+	};
+
+	// The contents of a part which can only be read once, and which are sent
+	// as is (eg. received encoded in Base64), are read for the first time
+	// while the message is sent: after the DATA command, or with CHUNKING
+	// before the first BDAT command
+	void testReadOnceContents_encoded() {
+
+		const vmime::string data = "SGVsbG8gV29ybGQh\r\n";  // "Hello World!"
+
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "BDAT" : "DATA";
+
+			vmime::shared_ptr <commandRecordingInputStream> is =
+				vmime::make_shared <commandRecordingInputStream>(data);
+
+			vmime::shared_ptr <vmime::message> msg = createMIMETestMessage(
+				"Content-Type: application/octet-stream\r\n"
+				"Content-Transfer-Encoding: base64\r\n"
+				"\r\n"
+			);
+
+			msg->getBody()->setContents(
+				vmime::make_shared <vmime::streamContentHandler>(
+					is, data.length(), vmime::encoding(vmime::encodingTypes::BASE64)
+				)
+			);
+
+			vmime::shared_ptr <vmime::net::transport> tr =
+				create8bitTransport(
+					chunking ? std::vector <vmime::string>({ "CHUNKING" }) : std::vector <vmime::string>()
+				);
+
+			tr->send(msg);
+
+			const std::vector <vmime::string>& commands = is->getCommandsAtFirstRead();
+
+			VASSERT_EQ(
+				label + ": read after",
+				chunking ? "RCPT TO:<recipient@test.vmime.org>" : "DATA",
+				commands.empty() ? "(nothing)" : commands.back()
+			);
+
+			const std::vector <vmime::string>& messages = eightBitSMTPTestSocket::getMessages();
+
+			VASSERT_EQ(label + ": delivered", 1, messages.size());
+			VASSERT_EQ(label + ": data", "Hello World!", parseReceivedMessage(messages[0]).second);
 		}
 	}
 
@@ -3541,6 +3979,28 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		failingInputStream is("Message data\r\n");
 
 		VASSERT_THROW("Send", tr->send(exp, recips, is, 0), vmime::exception);
+
+		VASSERT_FALSE("Connected", tr->isConnected());
+		VASSERT_EQ("Connection closed", 0, failingSMTPTestSocket::getConnectedCount());
+		VASSERT_EQ("Message not delivered", 0, failingSMTPTestSocket::getDeliveredCount());
+	}
+
+	// A message object is generated while it is sent: if an error occurs
+	// (eg. read error on an attachment), the server still expects the end
+	// of the message data, as with raw data
+	void testGenerationErrorDuringData() {
+
+		vmime::shared_ptr <vmime::net::transport> tr = createFailingTransport();
+		tr->connect();
+
+		vmime::mailbox exp("expeditor@test.vmime.org");
+
+		vmime::mailboxList recips;
+		recips.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+
+		vmime::shared_ptr <vmime::message> msg = vmime::make_shared <failingMessage>();
+
+		VASSERT_THROW("Send", tr->send(msg, exp, recips), vmime::exception);
 
 		VASSERT_FALSE("Connected", tr->isConnected());
 		VASSERT_EQ("Connection closed", 0, failingSMTPTestSocket::getConnectedCount());

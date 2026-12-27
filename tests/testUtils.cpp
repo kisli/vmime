@@ -464,6 +464,44 @@ vmime::shared_ptr <recordingTracer> recordingTracerFactory::getTracer() const {
 }
 
 
+// recordingProgressListener
+
+void recordingProgressListener::start(const size_t predictedTotal) {
+
+	m_notifications.push_back("start " + std::to_string(predictedTotal));
+}
+
+
+void recordingProgressListener::progress(const size_t current, const size_t currentTotal) {
+
+	m_notifications.push_back("progress " + std::to_string(current) + "/" + std::to_string(currentTotal));
+}
+
+
+void recordingProgressListener::stop(const size_t total) {
+
+	m_notifications.push_back("stop " + std::to_string(total));
+}
+
+
+const std::vector <vmime::string>& recordingProgressListener::getNotifications() const {
+
+	return m_notifications;
+}
+
+
+vmime::string recordingProgressListener::toString() const {
+
+	vmime::string res;
+
+	for (const vmime::string& n : m_notifications) {
+		res += (res.empty() ? "" : ", ") + n;
+	}
+
+	return res;
+}
+
+
 // digitGroupingLocale
 
 namespace {

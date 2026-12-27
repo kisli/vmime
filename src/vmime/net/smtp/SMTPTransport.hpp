@@ -86,6 +86,31 @@ public:
 		const sendOptions& options = sendOptions()
 	);
 
+	/** Send a message object. Its data is checked before anything is sent,
+	  * and the parts which cannot be sent as is may be converted (see
+	  * SMTPSendOptions). Then, the message is generated while it is sent,
+	  * rather than in memory before, so that a large message is not hold
+	  * in memory.
+	  *
+	  * The contents which can only be read once (see
+	  * contentHandler::isBuffered()) are only read while the message is
+	  * sent, so the message can only be sent once. Other contents may be
+	  * read several times: to check their data, and to compute the size of
+	  * the message, if the server supports the SIZE extension or a progress
+	  * listener is given (the size is not declared if the length of contents
+	  * which can only be read once is not known).
+	  *
+	  * If an error occures while the message is generated (eg. read error
+	  * on an attachment), the message is not delivered, and the connection
+	  * is closed, as the transfer of the data cannot be cancelled.
+	  *
+	  * @param msg message to send
+	  * @param expeditor expeditor mailbox
+	  * @param recipients list of recipient mailboxes
+	  * @param progress progress listener, or NULL if not used
+	  * @param sender envelope sender (if empty, expeditor will be used)
+	  * @param options sending options (see SMTPSendOptions)
+	  */
 	void send(
 		const shared_ptr <vmime::message>& msg,
 		const mailbox& expeditor,
@@ -247,10 +272,12 @@ private:
 	);
 
 	/** Send the message data, after the DATA command has been accepted,
-	  * and check the response.
+	  * and check the response. If an error occurs while the data is
+	  * written, the connection is closed, as the transfer cannot be
+	  * cancelled, so that the message is not delivered.
 	  *
-	  * @param is input stream provider (message data)
-	  * @param size size of the message data
+	  * @param writeData function which writes the message data to a stream
+	  * @param size size of the message data (estimated, or 0 if not known)
 	  * @param progress progress listener, or NULL if not used
 	  * @param bodyType type with which the message data has been declared:
 	  * the data must not contain other data (8-bit or binary)
@@ -258,7 +285,7 @@ private:
 	  * (for raw message data, which may use another convention)
 	  */
 	void sendData(
-		utility::inputStream& is,
+		const std::function <void (utility::outputStream&)>& writeData,
 		const size_t size,
 		utility::progressListener* progress,
 		const SMTPCommand::BodyType bodyType,
