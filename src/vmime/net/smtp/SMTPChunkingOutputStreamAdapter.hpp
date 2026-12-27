@@ -64,6 +64,14 @@ public:
 	  */
 	void cancel();
 
+	/** Returns whether the transfer can be cancelled with cancel(). It
+	  * cannot once the last chunk has been sent, nor after an error while
+	  * sending a chunk, as the server may then expect the rest of it.
+	  *
+	  * @return true if the transfer can be cancelled, false otherwise
+	  */
+	bool canCancel() const;
+
 	size_t getBlockSize();
 
 protected:
@@ -84,6 +92,7 @@ private:
 	size_t m_bufferSize;
 
 	unsigned int m_chunkCount;
+	bool m_canCancel;
 
 	size_t m_totalSize;
 	size_t m_totalSent;

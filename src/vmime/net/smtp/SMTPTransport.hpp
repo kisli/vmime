@@ -100,8 +100,10 @@ public:
 	  * listener is given (the size is not declared if the length of contents
 	  * which can only be read once is not known).
 	  *
-	  * If an error occures while the message is generated (eg. read error
-	  * on an attachment), the message is not delivered, and the connection
+	  * If an error occurs while the message is generated (eg. read error
+	  * on an attachment), the message is not delivered. If the message is
+	  * sent with BDAT commands (CHUNKING extension), the transaction is
+	  * reset, and the connection remains usable. Otherwise, the connection
 	  * is closed, as the transfer of the data cannot be cancelled.
 	  *
 	  * @param msg message to send
@@ -308,9 +310,12 @@ private:
 	bool canUseBinaryMIME();
 
 	/** Send the message data with BDAT commands (CHUNKING extension), after
-	  * the envelope has been sent, and check the responses. If undeclared
-	  * 8-bit or binary data is found, the transfer is cancelled before it
-	  * is sent, so that the connection remains usable.
+	  * the envelope has been sent, and check the responses. If an error
+	  * occurs while the data is written (eg. undeclared 8-bit or binary
+	  * data, or error while generating the message), the transfer is
+	  * cancelled before the chunk being filled is sent, so that the message
+	  * is not delivered and the connection remains usable. If an error
+	  * occurs while a chunk is sent, the connection is closed.
 	  *
 	  * @param writeData function which writes the message data to a stream
 	  * @param size size of the message data (estimated, if not known)

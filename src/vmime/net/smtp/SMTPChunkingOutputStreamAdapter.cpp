@@ -48,6 +48,7 @@ SMTPChunkingOutputStreamAdapter::SMTPChunkingOutputStreamAdapter(
 	: m_connection(conn),
 	  m_bufferSize(0),
 	  m_chunkCount(0),
+	  m_canCancel(true),
 	  m_totalSize(size),
 	  m_totalSent(0),
 	  m_progress(progress) {
@@ -68,6 +69,10 @@ void SMTPChunkingOutputStreamAdapter::sendChunk(
 		// Nothing to send
 		return;
 	}
+
+	// If an error occurs while this chunk is being sent, the server may
+	// expect the rest of it: the transfer cannot be cancelled anymore
+	m_canCancel = false;
 
 	// Send this chunk
 	m_connection->sendRequest(SMTPCommand::BDAT(count, last));
@@ -118,6 +123,8 @@ void SMTPChunkingOutputStreamAdapter::sendChunk(
 			throw exceptions::command_error("BDAT", resp->getText());
 		}
 	}
+
+	m_canCancel = !last;
 }
 
 
@@ -165,6 +172,7 @@ void SMTPChunkingOutputStreamAdapter::flush() {
 void SMTPChunkingOutputStreamAdapter::cancel() {
 
 	m_bufferSize = 0;
+	m_canCancel = false;
 
 	// Read the responses for the chunks already sent, if they were pipelined
 	if (m_connection->hasExtension("PIPELINING")) {
@@ -186,6 +194,12 @@ void SMTPChunkingOutputStreamAdapter::cancel() {
 		m_connection->getTransport()->disconnect();
 		throw exceptions::command_error("RSET", resp->getText());
 	}
+}
+
+
+bool SMTPChunkingOutputStreamAdapter::canCancel() const {
+
+	return m_canCancel;
 }
 
 
