@@ -391,7 +391,7 @@ vmime::string getTestMessageAttachment() {
 }
 
 
-vmime::string fetchDeliveredMessage(const vmime::string& id) {
+vmime::string fetchDeliveredMessage(const vmime::string& id, const bool wait) {
 
 	vmime::shared_ptr <recordingTracer> tracer;
 	vmime::shared_ptr <vmime::net::store> store =
@@ -412,14 +412,19 @@ vmime::string fetchDeliveredMessage(const vmime::string& id) {
 	vmime::string data;
 
 	// Delivery is asynchronous: wait for the message
-	for (int i = 0 ; i < 50 && data.empty() ; ++i) {
+	const int attempts = wait ? 50 : 1;
+
+	for (int i = 0 ; i < attempts && data.empty() ; ++i) {
 
 		const std::vector <size_t> nums =
 			inbox->getMessageNumbersMatchingSearchAttributes(byMessageId);
 
 		if (nums.empty()) {
 
-			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			if (i + 1 < attempts) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			}
+
 			continue;
 		}
 

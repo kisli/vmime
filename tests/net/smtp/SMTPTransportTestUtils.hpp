@@ -746,8 +746,9 @@ vmime::string UTF8SMTPTestSocket <SUPPORTS_UTF8, SUPPORTS_8BITMIME>::sm_messageD
   * commands sent by the client (except EHLO and QUIT) are recorded, as
   * well as the messages delivered (ie. received with DATA, or with BDAT
   * up to the last chunk), as they were received. With DATA, the CRLF which
-  * ends the last line is part of the message. The number of writes in which
-  * the data is received with DATA is also counted.
+  * ends the last line is part of the message, and the dots doubled by the
+  * client are removed, as a server does (RFC 5321, section 4.5.2). The
+  * number of writes in which the data is received with DATA is also counted.
   *
   * The addresses whose local part starts with "rejected" are rejected
   * in MAIL and RCPT commands. Like some servers, it accepts the DATA
@@ -861,7 +862,7 @@ public:
 
 				} else {
 
-					getMessages().push_back(m_input.substr(0, end));
+					getMessages().push_back(removeDotStuffing(m_input.substr(0, end)));
 
 					localSend("250 Message accepted for delivery\r\n");
 				}
@@ -897,6 +898,25 @@ private:
 
 		static std::vector <vmime::string> extensions;
 		return extensions;
+	}
+
+	// The first character of a line received with DATA is deleted if it is
+	// a dot (RFC 5321, section 4.5.2)
+	static vmime::string removeDotStuffing(const vmime::string& data) {
+
+		vmime::string res;
+		bool lineStart = true;
+
+		for (size_t i = 0 ; i < data.length() ; ++i) {
+
+			if (!lineStart || data[i] != '.') {
+				res += data[i];
+			}
+
+			lineStart = (data[i] == '\n' && i != 0 && data[i - 1] == '\r');
+		}
+
+		return res;
 	}
 
 	void processCommand(const vmime::string& line) {

@@ -25,6 +25,7 @@
 
 #include "vmime/net/smtp/SMTPExceptions.hpp"
 #include "vmime/net/smtp/SMTPSendOptions.hpp"
+#include "vmime/net/smtp/SMTPTransport.hpp"
 
 
 // Connection and authentication are tested with the submission service of
@@ -51,6 +52,11 @@ VMIME_TEST_SUITE_BEGIN(SMTPIntegrationTest)
 		VMIME_TEST(testSend_UnknownRecipient)
 		VMIME_TEST(testSend_SizeExceeded)
 		VMIME_TEST(testSend_Submission)
+		VMIME_TEST(testSendMessage_DATA)
+		VMIME_TEST(testSendMessage_BDAT)
+		VMIME_TEST(testSendMessage_Submission)
+		VMIME_TEST(testSendMessage_SizeExceeded)
+		VMIME_TEST(testSendMessage_GenerationError)
 	VMIME_TEST_LIST_END
 
 
@@ -84,6 +90,106 @@ VMIME_TEST_SUITE_BEGIN(SMTPIntegrationTest)
 		VASSERT_FALSE("Delivered", delivered.empty());
 		VASSERT_TRUE("Delivered size", delivered.length() >= data.length());
 		VASSERT_EQ("Delivered data", data, delivered.substr(delivered.length() - data.length()));
+	}
+
+	// Returns data of the given size, with all byte values
+	static vmime::string makeBinaryData(const size_t size) {
+
+		vmime::string data;
+		data.reserve(size);
+
+		for (size_t i = 0 ; i < size ; ++i) {
+			data += static_cast <char>((i * 7919) % 256);
+		}
+
+		return data;
+	}
+
+	// Creates a message object, from and to the default account, with a text
+	// part whose lines start with dots (RFC 5321, section 4.5.2), and an
+	// attachment (the second part), without contents
+	static vmime::shared_ptr <vmime::message> createTestMessageObject(const vmime::string& id) {
+
+		vmime::shared_ptr <vmime::message> msg = vmime::make_shared <vmime::message>();
+
+		msg->parse(
+			"From: VMime <vmime@vmime.org>\r\n"
+			"To: VMime <vmime@vmime.org>\r\n"
+			"Subject: " + id + "\r\n"
+			"Date: Thu, 12 Nov 2026 10:00:00 +0100\r\n"
+			"Message-ID: <" + id + "@vmime.org>\r\n"
+			"MIME-Version: 1.0\r\n"
+			"Content-Type: multipart/mixed; boundary=\"=_boundary\"\r\n"
+			"\r\n"
+			"--=_boundary\r\n"
+			"Content-Type: text/plain; charset=us-ascii\r\n"
+			"Content-Transfer-Encoding: 7bit\r\n"
+			"\r\n"
+			"Hello from VMime\r\n"
+			".\r\n"
+			"..\r\n"
+			".x\r\n"
+			"--=_boundary\r\n"
+			"Content-Type: application/octet-stream; name=\"data.bin\"\r\n"
+			"Content-Disposition: attachment; filename=\"data.bin\"\r\n"
+			"Content-Transfer-Encoding: base64\r\n"
+			"\r\n"
+			"\r\n"
+			"--=_boundary--\r\n"
+		);
+
+		return msg;
+	}
+
+	// Sends a message object, whose attachment can only be read once (eg.
+	// from a socket), and is encoded in Base64 by VMime, and checks that it
+	// is delivered as generated
+	static void sendMessageObject(
+		const vmime::shared_ptr <vmime::net::transport>& transport,
+		const vmime::shared_ptr <recordingTracer>& tracer
+	) {
+
+		const vmime::string id = makeUniqueName("vmime-message");
+		const vmime::string data = makeBinaryData(200000);
+
+		vmime::shared_ptr <vmime::message> msg = createTestMessageObject(id);
+		vmime::shared_ptr <vmime::body> attachment = msg->getBody()->getPartAt(1)->getBody();
+
+		// The data which must be delivered: the message generated with the
+		// same contents, which can be read again
+		attachment->setContents(vmime::make_shared <vmime::stringContentHandler>(data));
+
+		const vmime::string expected = msg->generate();
+
+		vmime::shared_ptr <readOnceInputStream> is = vmime::make_shared <readOnceInputStream>(data);
+		attachment->setContents(vmime::make_shared <vmime::streamContentHandler>(is, data.length()));
+
+		VASSERT_NO_THROW("Send", transport->send(msg));
+
+		VASSERT_EQ("Read", data.length(), is->getPosition());
+
+		// The size is computed from the length of the contents, without
+		// reading them (the last MAIL command is the one of this message)
+		vmime::string mail;
+
+		for (const vmime::string& line : tracer->getSentLines()) {
+
+			if (line.compare(0, 10, "MAIL FROM:") == 0) {
+				mail = line;
+			}
+		}
+
+		const bool hasSize =
+			vmime::dynamicCast <vmime::net::smtp::SMTPTransport>(transport)
+				->getConnection()->hasExtension("SIZE");
+
+		VASSERT_EQ(
+			"SIZE: " + mail,
+			hasSize,
+			mail.find(" SIZE=" + std::to_string(expected.length())) != vmime::string::npos
+		);
+
+		checkDelivered(id, expected);
 	}
 
 
@@ -442,6 +548,138 @@ VMIME_TEST_SUITE_BEGIN(SMTPIntegrationTest)
 		transport->disconnect();
 
 		checkDelivered(id, data);
+	}
+
+	// A message object is generated while it is sent with DATA
+	void testSendMessage_DATA() {
+
+		vmime::shared_ptr <recordingTracer> tracer;
+		vmime::shared_ptr <vmime::net::transport> transport = createPostfixTransport(tracer);
+
+		transport->setProperty("options.chunking", false);
+		transport->connect();
+
+		sendMessageObject(transport, tracer);
+
+		transport->disconnect();
+
+		VASSERT_TRUE("DATA", hasSentLine(tracer, "DATA"));
+		VASSERT_FALSE("No BDAT", hasSentLine(tracer, "BDAT"));
+	}
+
+	void testSendMessage_BDAT() {
+
+		vmime::shared_ptr <recordingTracer> tracer;
+		vmime::shared_ptr <vmime::net::transport> transport = createPostfixTransport(tracer);
+
+		transport->connect();
+
+		sendMessageObject(transport, tracer);
+
+		transport->disconnect();
+
+		VASSERT_TRUE("BDAT", hasSentLine(tracer, "BDAT"));
+		VASSERT_FALSE("No DATA", hasSentLine(tracer, "DATA"));
+	}
+
+	// Through the submission service of Dovecot, with DATA over TLS
+	void testSendMessage_Submission() {
+
+		vmime::shared_ptr <recordingTracer> tracer;
+		vmime::shared_ptr <vmime::net::transport> transport =
+			createTransport(SECURITY_TLS, defaultAccount(), tracer);
+
+		transport->setProperty("options.chunking", false);
+		transport->connect();
+
+		sendMessageObject(transport, tracer);
+
+		transport->disconnect();
+
+		VASSERT_TRUE("DATA", hasSentLine(tracer, "DATA"));
+	}
+
+	// The size of a message object is declared in MAIL (RFC 1870), so that
+	// a message which is too large is refused before its contents are read
+	void testSendMessage_SizeExceeded() {
+
+		const vmime::string id = makeUniqueName("vmime-message");
+
+		// Postfix refuses messages over 1 MiB (see postfix/Dockerfile)
+		const vmime::string data = makeBinaryData(1024 * 1024);
+
+		vmime::shared_ptr <vmime::message> msg = createTestMessageObject(id);
+
+		vmime::shared_ptr <readOnceInputStream> is = vmime::make_shared <readOnceInputStream>(data);
+		msg->getBody()->getPartAt(1)->getBody()->setContents(
+			vmime::make_shared <vmime::streamContentHandler>(is, data.length())
+		);
+
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
+
+			const std::string label = chunking ? "BDAT" : "DATA";
+
+			vmime::shared_ptr <recordingTracer> tracer;
+			vmime::shared_ptr <vmime::net::transport> transport = createPostfixTransport(tracer);
+
+			transport->setProperty("options.chunking", chunking != 0);
+			transport->connect();
+
+			VASSERT_THROW(
+				label + ": Send",
+				transport->send(msg),
+				vmime::net::smtp::SMTPMessageSizeExceedsMaxLimitsException
+			);
+
+			// With pipelining (RFC 2920), the DATA command is sent along with
+			// MAIL, but no data is sent
+			VASSERT_EQ(label + ": Not read", 0, is->getPosition());
+			VASSERT_FALSE(label + ": No data", hasSentLine(tracer, "{..."));
+			VASSERT_FALSE(label + ": No BDAT", hasSentLine(tracer, "BDAT"));
+			VASSERT_TRUE(label + ": Connected", transport->isConnected());
+
+			transport->disconnect();
+		}
+	}
+
+	// If an error occurs while a message object is generated, after the
+	// DATA command (eg. read error on an attachment), the transfer cannot be
+	// cancelled: the connection is closed, and the message is not delivered
+	void testSendMessage_GenerationError() {
+
+		const vmime::string id = makeUniqueName("vmime-message");
+
+		// Larger than the buffer of the data (64 KB): some data has been sent
+		// when the error occurs
+		const vmime::string data = makeBinaryData(200000);
+
+		vmime::shared_ptr <vmime::message> msg = createTestMessageObject(id);
+
+		msg->getBody()->getPartAt(1)->getBody()->setContents(
+			vmime::make_shared <vmime::streamContentHandler>(
+				vmime::make_shared <failingInputStream>(data), data.length()
+			)
+		);
+
+		vmime::shared_ptr <recordingTracer> tracer;
+		vmime::shared_ptr <vmime::net::transport> transport = createPostfixTransport(tracer);
+
+		transport->setProperty("options.chunking", false);
+		transport->connect();
+
+		VASSERT_THROW("Send", transport->send(msg), vmime::exception);
+		VASSERT_TRUE("DATA", hasSentLine(tracer, "DATA"));
+		VASSERT_FALSE("Connected", transport->isConnected());
+
+		// The connection can be established again, to send another message
+		transport->connect();
+
+		sendMessageObject(transport, tracer);
+
+		transport->disconnect();
+
+		// The first message was refused before the second one was sent
+		VASSERT_TRUE("Not delivered", fetchDeliveredMessage(id, /* wait */ false).empty());
 	}
 
 VMIME_TEST_SUITE_END

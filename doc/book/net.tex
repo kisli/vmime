@@ -787,6 +787,17 @@ SIZE extension, and this size should not be lower than the actual size (RFC
 message data (except binary data), the size you give should be the one of the
 data with CRLF line endings.
 
+A message object is generated while it is sent, rather than in memory before,
+so that a large message is not held in memory. If the server supports the SIZE
+extension, or if you give a progress listener, its size is computed before:
+the data of the parts which can be read again may be read once more, and the
+size of the parts which can only be read once is computed from the length
+given to their content handler. If this length is not know, no size is
+declared, which RFC 1870 allow (section 7). If an error occurs while the
+message is generated (for example, a read error on an attachment), the message
+is not deliverd: as the transfer of the data cannot be cancelled, the
+connection is closed, and you have to connect again.
+
 Values written in commands, like addresses, DSN attributes or user names,
 cannot contain line breaks, which would end the command and start another
 one: {\vcode vmime::exceptions::invalid\_argument} is thrown before the
