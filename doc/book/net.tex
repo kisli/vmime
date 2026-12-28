@@ -795,8 +795,10 @@ size of the parts which can only be read once is computed from the length
 given to their content handler. If this length is not know, no size is
 declared, which RFC 1870 allow (section 7). If an error occurs while the
 message is generated (for example, a read error on an attachment), the message
-is not deliverd: as the transfer of the data cannot be cancelled, the
-connection is closed, and you have to connect again.
+is not delivered. If the server supports the CHUNKING extension, the transfer
+is cancelled, and the connection remains usable. Otherwise, the data is sent
+with the DATA command, whose transfer cannot be cancelled: the connection is
+closed, and you have to connect again.
 
 Values written in commands, like addresses, DSN attributes or user names,
 cannot contain line breaks, which would end the command and start another

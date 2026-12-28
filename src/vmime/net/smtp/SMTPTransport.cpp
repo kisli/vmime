@@ -397,6 +397,11 @@ void SMTPTransport::connect() {
 		dynamicCast <SMTPTransport>(shared_from_this()), getAuthenticator()
 	);
 
+	// No transaction has been started on this connection: there is nothing
+	// to reset before the first message, even if a message has been sent on
+	// a previous connection
+	m_needReset = false;
+
 	m_connection->connect();
 }
 
@@ -907,9 +912,7 @@ void SMTPTransport::sendEnvelope(
 	auto opts = dynamic_cast <const SMTPSendOptions*>(&options);
 
 	const bool needReset = m_needReset;
-	const bool hasPipelining = m_connection->hasExtension("PIPELINING") &&
-		getInfos().getPropertyValue <bool>(getSession(),
-			dynamic_cast <const SMTPServiceInfos&>(getInfos()).getProperties().PROPERTY_OPTIONS_PIPELINING);
+	const bool hasPipelining = canUsePipelining();
 
 	shared_ptr <SMTPResponse> resp;
 	shared_ptr <SMTPCommandSet> commands = SMTPCommandSet::create(hasPipelining);
@@ -1327,6 +1330,14 @@ void SMTPTransport::send(
 }
 
 
+bool SMTPTransport::canUsePipelining() {
+
+	return m_connection->hasExtension("PIPELINING") &&
+		getInfos().getPropertyValue <bool>(getSession(),
+			dynamic_cast <const SMTPServiceInfos&>(getInfos()).getProperties().PROPERTY_OPTIONS_PIPELINING);
+}
+
+
 bool SMTPTransport::canUseChunking() {
 
 	return m_connection->hasExtension("CHUNKING") &&
@@ -1350,13 +1361,8 @@ void SMTPTransport::sendChunks(
 	const bool canonicalize
 ) {
 
-	SMTPChunkingOutputStreamAdapter chunkStream(m_connection, size, progress);
+	SMTPChunkingOutputStreamAdapter chunkStream(m_connection, size, progress, canUsePipelining());
 
-	// If an error occurs while sending the message chunks (network error, but
-	// also eg. error while generating the message), the server still expects
-	// the next chunks, so the connection is not usable anymore: close it,
-	// without sending the last chunk (the incomplete message must not be
-	// delivered)
 	try {
 
 		// Lines must end with CRLF (RFC 5321, section 2.3.8)
@@ -1374,33 +1380,35 @@ void SMTPTransport::sendChunks(
 
 		chunkStream.flush();
 
-	} catch (SMTPUndeclared8bitDataException&) {
-
-		// The chunk containing the undeclared data has not been sent: cancel
-		// the transfer, so that the connection remains usable
-		chunkStream.cancel();
-		m_needReset = false;  // already reset
-		throw;
-
-	} catch (SMTPUndeclaredBinaryDataException&) {
-
-		// Likewise
-		chunkStream.cancel();
-		m_needReset = false;  // already reset
-		throw;
-
-	} catch (SMTPExtensionNotSupportedException&) {
-
-		// Likewise, for data the server does not support (8BITMIME or
-		// BINARYMIME)
-		chunkStream.cancel();
-		m_needReset = false;  // already reset
-		throw;
-
 	} catch (...) {
 
+		// If the error occurred while the data was written (eg. error while
+		// generating the message, or undeclared 8-bit data), the chunk being
+		// filled has not been sent: the transfer is cancelled by resetting the
+		// transaction (RFC 3030, section 2), so that the incomplete message is
+		// not delivered, and the connection remains usable
+		bool cancelled = false;
+
 		// Connection may have been closed already, if the server rejected a chunk
-		if (m_connection) {
+		if (m_connection && chunkStream.canCancel()) {
+
+			try {
+
+				chunkStream.cancel();
+				cancelled = true;
+
+				m_needReset = false;  // already reset
+
+			} catch (...) {
+
+				// The error which occurred first is reported
+			}
+		}
+
+		// Otherwise (eg. network error), the server may still expect the
+		// rest of a chunk, so the connection is not usable anymore: close it,
+		// without sending the last chunk
+		if (!cancelled && m_connection) {
 			m_connection->closeConnection();
 		}
 

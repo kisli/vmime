@@ -771,6 +771,7 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VMIME_TEST(testRejectedRecipient_DATAAccepted)
 		VMIME_TEST(testNoRecipientAccepted_DATAAccepted)
 		VMIME_TEST(testRejectedSender)
+		VMIME_TEST(testNoResetAfterReconnection)
 		VMIME_TEST(testReconnectAfterTimeout)
 		VMIME_TEST(testDisconnectAfterTimeout)
 		VMIME_TEST(testSendTimeout)
@@ -781,6 +782,8 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VMIME_TEST(testInputStreamErrorDuringChunking)
 		VMIME_TEST(testGenerationErrorDuringData)
 		VMIME_TEST(testGenerationErrorDuringChunking)
+		VMIME_TEST(testGenerationErrorDuringChunking_ResetFailed)
+		VMIME_TEST(testChunking_PipeliningOption)
 		VMIME_TEST(testSASLInitialResponse)
 		VMIME_TEST(testSASLInitialResponse_MaxLength)
 		VMIME_TEST(testSASLInitialResponse_TooLong)
@@ -3500,7 +3503,8 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 
 	// The progress of the sending of raw data is notified with the size
 	// given as total, or with the size of the data if it is greater (eg.
-	// if the size given is 0, as it is not known)
+	// if the size given is 0, as it is not known). The final total is the
+	// size of the data, even if the size given was greater (eg. estimated)
 	void testProgress_RawData() {
 
 		const vmime::string data = "Subject: Test\r\n\r\nHello\r\n";
@@ -3509,7 +3513,7 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 
 			const std::string label = chunking ? "BDAT" : "DATA";
 
-			for (const size_t size : { data.length(), static_cast <size_t>(0) }) {
+			for (const size_t size : { data.length(), static_cast <size_t>(0), data.length() + 100 }) {
 
 				vmime::shared_ptr <vmime::net::transport> tr =
 					create8bitTransport(
@@ -3526,7 +3530,9 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 
 				VASSERT_EQ(
 					label + ", size " + std::to_string(size),
-					"start " + std::to_string(size) + ", progress 24/24, stop 24",
+					"start " + std::to_string(size) +
+						", progress 24/" + std::to_string(std::max(size, data.length())) +
+						", stop 24",
 					listener.toString()
 				);
 			}
@@ -3838,6 +3844,64 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VASSERT_EQ("Delivered", 1, eightBitSMTPTestSocket::getMessages().size());
 	}
 
+	// No transaction has been started on a new connection: RSET is not sent
+	// before the first message, even if a message has been sent on a previous
+	// connection
+	void testNoResetAfterReconnection() {
+
+		vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport({});
+
+		const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+
+		// After a disconnection
+		VASSERT_EQ(
+			"1.1 Send",
+			"",
+			sendWithEnvelope(tr, "expediteur@test.vmime.org", { "recipient@test.vmime.org" })
+		);
+
+		tr->disconnect();
+		tr->connect();
+
+		size_t count = commands.size();
+
+		VASSERT_EQ(
+			"1.2 Send",
+			"",
+			sendWithEnvelope(tr, "expediteur@test.vmime.org", { "recipient@test.vmime.org" })
+		);
+
+		VASSERT_EQ("1.3 MAIL", "MAIL FROM:<expediteur@test.vmime.org>", commands.at(count));
+
+		// After the connection has been closed by an error (here, while the
+		// message data was sent with DATA)
+		vmime::mailboxList recips;
+		recips.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+
+		failingInputStream is("Message data\r\n");
+
+		VASSERT_THROW(
+			"2.1 Send",
+			tr->send(vmime::mailbox("expediteur@test.vmime.org"), recips, is, 0),
+			vmime::exception
+		);
+
+		VASSERT_FALSE("2.2 Disconnected", tr->isConnected());
+
+		tr->connect();
+
+		count = commands.size();
+
+		VASSERT_EQ(
+			"2.3 Send",
+			"",
+			sendWithEnvelope(tr, "expediteur@test.vmime.org", { "recipient@test.vmime.org" })
+		);
+
+		VASSERT_EQ("2.4 MAIL", "MAIL FROM:<expediteur@test.vmime.org>", commands.at(count));
+		VASSERT_EQ("2.5 Delivered", 3, eightBitSMTPTestSocket::getMessages().size());
+	}
+
 	void testReconnectAfterTimeout() {
 
 		vmime::shared_ptr <vmime::net::transport> tr = createFailingTransport();
@@ -3965,24 +4029,82 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VASSERT_EQ("Message not delivered", 0, failingSMTPTestSocket::getDeliveredCount());
 	}
 
-	// Raw message data is also sent by chunks
+	// Check that an error which occurred while the message data was sent by
+	// chunks (eg. read error) has cancelled the transfer, and that the
+	// connection can be used to send another message
+	static void checkChunkingCancelled(
+		const std::string& label,
+		const vmime::shared_ptr <vmime::net::transport>& tr,
+		const bool chunkSent
+	) {
+
+		const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+		const size_t count = commands.size();
+
+		// RSET is sent after the chunks already sent, rather than the last
+		// chunk (RFC 3030, section 2)
+		VASSERT_EQ(label + "Count", chunkSent ? 4 : 3, count);
+		VASSERT_EQ(label + "BDAT", chunkSent ? "BDAT 262144" : "RCPT TO:<recipient@test.vmime.org>", commands[count - 2]);
+		VASSERT_EQ(label + "RSET", "RSET", commands[count - 1]);
+		VASSERT_TRUE(label + "Not delivered", eightBitSMTPTestSocket::getMessages().empty());
+		VASSERT_TRUE(label + "Still connected", tr->isConnected());
+
+		VASSERT_EQ(
+			label + "Send",
+			"",
+			sendWithEnvelope(tr, "expediteur@test.vmime.org", { "recipient@test.vmime.org" })
+		);
+
+		// The transaction has already been reset
+		VASSERT_EQ(label + "MAIL", "MAIL FROM:<expediteur@test.vmime.org>", commands.at(count));
+		VASSERT_EQ(label + "Delivered", 1, eightBitSMTPTestSocket::getMessages().size());
+	}
+
+	// Raw message data is also sent by chunks: as the error occurs while the
+	// data is written, rather than while a chunk is sent, the transfer can be
+	// cancelled, and the connection remains usable
 	void testInputStreamErrorDuringChunking() {
 
-		vmime::shared_ptr <vmime::net::transport> tr = createFailingTransport(/* chunking */ true);
-		tr->connect();
+		for (int pipelining = 0 ; pipelining < 2 ; ++pipelining) {
 
-		vmime::mailbox exp("expeditor@test.vmime.org");
+			// Error in the first chunk, or after a chunk has been sent
+			for (int chunkSent = 0 ; chunkSent < 2 ; ++chunkSent) {
 
-		vmime::mailboxList recips;
-		recips.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+				const std::string label =
+					std::string(pipelining ? "PIPELINING, " : "") + (chunkSent ? "after a chunk: " : "first chunk: ");
 
-		failingInputStream is("Message data\r\n");
+				vmime::shared_ptr <vmime::net::transport> tr =
+					create8bitTransport(
+						pipelining ?
+							std::vector <vmime::string>({ "CHUNKING", "PIPELINING" }) :
+							std::vector <vmime::string>({ "CHUNKING" })
+					);
 
-		VASSERT_THROW("Send", tr->send(exp, recips, is, 0), vmime::exception);
+				vmime::string data;
 
-		VASSERT_FALSE("Connected", tr->isConnected());
-		VASSERT_EQ("Connection closed", 0, failingSMTPTestSocket::getConnectedCount());
-		VASSERT_EQ("Message not delivered", 0, failingSMTPTestSocket::getDeliveredCount());
+				while (data.length() < (chunkSent ? 300000 : 1)) {
+					data += "Message data\r\n";
+				}
+
+				vmime::mailboxList recips;
+				recips.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+
+				failingInputStream is(data);
+
+				try {
+
+					tr->send(vmime::mailbox("expediteur@test.vmime.org"), recips, is, 0);
+
+					VASSERT(label + "Exception", false);
+
+				} catch (vmime::exception& e) {
+
+					VASSERT_EQ(label + "Error", "Read error", vmime::string(e.what()));
+				}
+
+				checkChunkingCancelled(label, tr, chunkSent != 0);
+			}
+		}
 	}
 
 	// A message object is generated while it is sent: if an error occurs
@@ -4007,10 +4129,64 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VASSERT_EQ("Message not delivered", 0, failingSMTPTestSocket::getDeliveredCount());
 	}
 
+	// Likewise, with BDAT, for a message object
 	void testGenerationErrorDuringChunking() {
+
+		for (int pipelining = 0 ; pipelining < 2 ; ++pipelining) {
+
+			// Error in the first chunk, or after a chunk has been sent
+			for (int chunkSent = 0 ; chunkSent < 2 ; ++chunkSent) {
+
+				const std::string label =
+					std::string(pipelining ? "PIPELINING, " : "") + (chunkSent ? "after a chunk: " : "first chunk: ");
+
+				vmime::shared_ptr <vmime::net::transport> tr =
+					create8bitTransport(
+						pipelining ?
+							std::vector <vmime::string>({ "CHUNKING", "PIPELINING" }) :
+							std::vector <vmime::string>({ "CHUNKING" })
+					);
+
+				// The attachment is read while the message is sent (it can only
+				// be read once), and fails after its data
+				const vmime::string data(chunkSent ? 300000 : 100, 'x');
+
+				vmime::shared_ptr <vmime::message> msg = createMIMETestMessage(
+					"Content-Type: application/octet-stream\r\n"
+					"Content-Transfer-Encoding: base64\r\n"
+					"\r\n"
+				);
+
+				msg->getBody()->setContents(
+					vmime::make_shared <vmime::streamContentHandler>(
+						vmime::make_shared <failingInputStream>(data), data.length()
+					)
+				);
+
+				try {
+
+					tr->send(msg);
+
+					VASSERT(label + "Exception", false);
+
+				} catch (vmime::exception& e) {
+
+					VASSERT_EQ(label + "Error", "Read error", vmime::string(e.what()));
+				}
+
+				checkChunkingCancelled(label, tr, chunkSent != 0);
+			}
+		}
+	}
+
+	// If the transfer cannot be cancelled (here, the server does not respond
+	// to RSET), the connection is closed, and the first error is reported
+	void testGenerationErrorDuringChunking_ResetFailed() {
 
 		vmime::shared_ptr <vmime::net::transport> tr = createFailingTransport(/* chunking */ true);
 		tr->connect();
+
+		failingSMTPTestSocket::failOn("RSET");
 
 		vmime::mailbox exp("expeditor@test.vmime.org");
 
@@ -4019,11 +4195,88 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 
 		vmime::shared_ptr <vmime::message> msg = vmime::make_shared <failingMessage>();
 
-		VASSERT_THROW("Send", tr->send(msg, exp, recips), vmime::exception);
+		try {
+
+			tr->send(msg, exp, recips);
+
+			VASSERT("Exception", false);
+
+		} catch (vmime::exception& e) {
+
+			VASSERT_EQ("Error", "Generation error", vmime::string(e.what()));
+		}
 
 		VASSERT_FALSE("Connected", tr->isConnected());
 		VASSERT_EQ("Connection closed", 0, failingSMTPTestSocket::getConnectedCount());
 		VASSERT_EQ("Message not delivered", 0, failingSMTPTestSocket::getDeliveredCount());
+	}
+
+	// BDAT commands are pipelined (RFC 2920) only if pipelining is enabled,
+	// as the envelope commands, even if the server supports it
+	void testChunking_PipeliningOption() {
+
+		vmime::mailboxList recips;
+		recips.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+
+		for (int enabled = 0 ; enabled < 2 ; ++enabled) {
+
+			const std::string label = enabled ? "Enabled: " : "Disabled: ";
+
+			// Message sent in three chunks
+			{
+				vmime::shared_ptr <vmime::net::transport> tr =
+					create8bitTransport({ "CHUNKING", "PIPELINING" });
+
+				tr->setProperty("options.pipelining", enabled != 0);
+
+				const vmime::string data = "Subject: Test\r\n\r\n" + SMTPTestMessage::getLines(600000, 'x');
+				vmime::utility::inputStreamStringAdapter is(data);
+
+				VASSERT_NO_THROW(
+					label + "1.1 Send",
+					tr->send(vmime::mailbox("expediteur@test.vmime.org"), recips, is, data.length())
+				);
+
+				const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+				const std::vector <vmime::string>& pipelined = eightBitSMTPTestSocket::getPipelinedCommands();
+
+				VASSERT_EQ(label + "1.2 Count", 5, commands.size());
+				VASSERT_EQ(label + "1.3 Delivered", 1, eightBitSMTPTestSocket::getMessages().size());
+
+				if (enabled) {
+
+					// Responses to MAIL and RCPT are read together, and so are the
+					// responses to the BDAT commands, after the last chunk
+					VASSERT_EQ(label + "1.4 Pipelined", 3, pipelined.size());
+					VASSERT_EQ(label + "1.5 RCPT", commands[1], pipelined[0]);
+					VASSERT_EQ(label + "1.6 BDAT", commands[3], pipelined[1]);
+					VASSERT_EQ(label + "1.7 BDAT LAST", commands[4], pipelined[2]);
+
+				} else {
+
+					VASSERT_TRUE(label + "1.4 Not pipelined", pipelined.empty());
+				}
+			}
+
+			// Error after a chunk has been sent: the responses to the chunks
+			// already sent are read once, before RSET
+			{
+				vmime::shared_ptr <vmime::net::transport> tr =
+					create8bitTransport({ "CHUNKING", "PIPELINING" });
+
+				tr->setProperty("options.pipelining", enabled != 0);
+
+				failingInputStream is(SMTPTestMessage::getLines(300000, 'x'));
+
+				VASSERT_THROW(
+					label + "2.1 Send",
+					tr->send(vmime::mailbox("expediteur@test.vmime.org"), recips, is, 0),
+					vmime::exception
+				);
+
+				checkChunkingCancelled(label + "2.", tr, /* chunkSent */ true);
+			}
+		}
 	}
 
 	static void connectSASL(const vmime::string& password, const bool allowPlaintext = true) {

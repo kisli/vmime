@@ -414,7 +414,7 @@ public:
 
 	vmime::size_t getChunkBufferSize() const {
 
-		static vmime::net::smtp::SMTPChunkingOutputStreamAdapter chunkStream(vmime::null, 0, NULL);
+		static vmime::net::smtp::SMTPChunkingOutputStreamAdapter chunkStream(vmime::null, 0, NULL, false);
 		return chunkStream.getBlockSize();
 	}
 
@@ -748,7 +748,9 @@ vmime::string UTF8SMTPTestSocket <SUPPORTS_UTF8, SUPPORTS_8BITMIME>::sm_messageD
   * up to the last chunk), as they were received. With DATA, the CRLF which
   * ends the last line is part of the message, and the dots doubled by the
   * client are removed, as a server does (RFC 5321, section 4.5.2). The
-  * number of writes in which the data is received with DATA is also counted.
+  * number of writes in which the data is received with DATA is also counted,
+  * and the commands received before the client has read the responses to
+  * the previous ones (ie. pipelined, RFC 2920) are recorded.
   *
   * The addresses whose local part starts with "rejected" are rejected
   * in MAIL and RCPT commands. Like some servers, it accepts the DATA
@@ -772,11 +774,18 @@ public:
 
 		getExtensions() = extensions;
 		getCommands().clear();
+		getPipelinedCommands().clear();
 		getMessages().clear();
 		getDataWriteCount() = 0;
 	}
 
 	static std::vector <vmime::string>& getCommands() {
+
+		static std::vector <vmime::string> commands;
+		return commands;
+	}
+
+	static std::vector <vmime::string>& getPipelinedCommands() {
 
 		static std::vector <vmime::string> commands;
 		return commands;
@@ -947,6 +956,10 @@ private:
 		}
 
 		getCommands().push_back(line);
+
+		if (hasUnreadLocalData()) {
+			getPipelinedCommands().push_back(line);
+		}
 
 		const bool rejected = (line.find(":<rejected") != vmime::string::npos);
 

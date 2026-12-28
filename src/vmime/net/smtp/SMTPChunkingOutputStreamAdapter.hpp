@@ -34,6 +34,8 @@
 #include "vmime/utility/outputStream.hpp"
 #include "vmime/utility/progressListener.hpp"
 
+#include <vector>
+
 
 namespace vmime {
 namespace net {
@@ -49,10 +51,21 @@ class VMIME_EXPORT SMTPChunkingOutputStreamAdapter : public utility::outputStrea
 
 public:
 
+	/** Creates an adapter which sends the data written to it by chunks,
+	  * with BDAT commands.
+	  *
+	  * @param conn SMTP connection
+	  * @param size size of the data (estimated, or 0 if not known)
+	  * @param progress progress listener, or NULL if not used
+	  * @param pipelining if true, the responses to the BDAT commands are
+	  * read after the last chunk has been sent (RFC 2920); otherwise, the
+	  * response to each BDAT command is read before the next one is sent
+	  */
 	SMTPChunkingOutputStreamAdapter(
 		const shared_ptr <SMTPConnection>& conn,
 		const size_t size,
-		utility::progressListener* progress
+		utility::progressListener* progress,
+		const bool pipelining
 	);
 
 	void flush();
@@ -63,6 +76,14 @@ public:
 	  * be used to send another message.
 	  */
 	void cancel();
+
+	/** Returns whether the transfer can be cancelled with cancel(). It
+	  * cannot once the last chunk has been sent, nor after an error while
+	  * sending a chunk, as the server may then expect the rest of it.
+	  *
+	  * @return true if the transfer can be cancelled, false otherwise
+	  */
+	bool canCancel() const;
 
 	size_t getBlockSize();
 
@@ -80,10 +101,14 @@ private:
 
 	shared_ptr <SMTPConnection> m_connection;
 
-	byte_t m_buffer[262144];  // 256 KB
+	// Data of the chunk being filled (256 KB): it is allocated on the heap,
+	// as the adapter is usually on the stack, which may be small
+	std::vector <byte_t> m_buffer;
 	size_t m_bufferSize;
 
+	bool m_pipelining;
 	unsigned int m_chunkCount;
+	bool m_canCancel;
 
 	size_t m_totalSize;
 	size_t m_totalSent;

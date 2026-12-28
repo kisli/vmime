@@ -43,11 +43,15 @@ namespace smtp {
 SMTPChunkingOutputStreamAdapter::SMTPChunkingOutputStreamAdapter(
 	const shared_ptr <SMTPConnection>& conn,
 	const size_t size,
-	utility::progressListener* progress
+	utility::progressListener* progress,
+	const bool pipelining
 )
 	: m_connection(conn),
+	  m_buffer(262144 /* 256 KB */),
 	  m_bufferSize(0),
+	  m_pipelining(pipelining),
 	  m_chunkCount(0),
+	  m_canCancel(true),
 	  m_totalSize(size),
 	  m_totalSent(0),
 	  m_progress(progress) {
@@ -69,6 +73,10 @@ void SMTPChunkingOutputStreamAdapter::sendChunk(
 		return;
 	}
 
+	// If an error occurs while this chunk is being sent, the server may
+	// expect the rest of it: the transfer cannot be cancelled anymore
+	m_canCancel = false;
+
 	// Send this chunk
 	m_connection->sendRequest(SMTPCommand::BDAT(count, last));
 	m_connection->getSocket()->sendRaw(data, count);
@@ -87,8 +95,8 @@ void SMTPChunkingOutputStreamAdapter::sendChunk(
 		m_connection->getTracer()->traceSendBytes(count);
 	}
 
-	// If PIPELINING is not supported, read one response for this BDAT command
-	if (!m_connection->hasExtension("PIPELINING")) {
+	// Without pipelining, read one response for this BDAT command
+	if (!m_pipelining) {
 
 		shared_ptr <SMTPResponse> resp = m_connection->readResponse();
 
@@ -97,7 +105,7 @@ void SMTPChunkingOutputStreamAdapter::sendChunk(
 			throw exceptions::command_error("BDAT", resp->getText());
 		}
 
-	// If PIPELINING is supported, read one response for each chunk (ie. number
+	// With pipelining (RFC 2920), read one response for each chunk (ie. number
 	// of BDAT commands issued) after the last chunk has been sent
 	} else if (last) {
 
@@ -118,6 +126,8 @@ void SMTPChunkingOutputStreamAdapter::sendChunk(
 			throw exceptions::command_error("BDAT", resp->getText());
 		}
 	}
+
+	m_canCancel = !last;
 }
 
 
@@ -132,19 +142,19 @@ void SMTPChunkingOutputStreamAdapter::writeImpl(
 	while (curCount != 0) {
 
 		// Fill the buffer
-		const size_t remaining = sizeof(m_buffer) - m_bufferSize;
+		const size_t remaining = m_buffer.size() - m_bufferSize;
 		const size_t bytesToCopy = std::min(remaining, curCount);
 
-		std::copy(curData, curData + bytesToCopy, m_buffer + m_bufferSize);
+		std::copy(curData, curData + bytesToCopy, m_buffer.begin() + m_bufferSize);
 
 		m_bufferSize += bytesToCopy;
 		curData += bytesToCopy;
 		curCount -= bytesToCopy;
 
 		// If the buffer is full, send this chunk
-		if (m_bufferSize >= sizeof(m_buffer)) {
+		if (m_bufferSize >= m_buffer.size()) {
 
-			sendChunk(m_buffer, m_bufferSize, /* last */ false);
+			sendChunk(&m_buffer[0], m_bufferSize, /* last */ false);
 			m_bufferSize = 0;
 		}
 	}
@@ -153,11 +163,13 @@ void SMTPChunkingOutputStreamAdapter::writeImpl(
 
 void SMTPChunkingOutputStreamAdapter::flush() {
 
-	sendChunk(m_buffer, m_bufferSize, /* last */ true);
+	sendChunk(&m_buffer[0], m_bufferSize, /* last */ true);
 	m_bufferSize = 0;
 
+	// The final total is the size of the data actually sent, which may be
+	// lower than the size given (eg. if it was estimated)
 	if (m_progress) {
-		m_progress->stop(m_totalSize);
+		m_progress->stop(m_totalSent);
 	}
 }
 
@@ -165,9 +177,10 @@ void SMTPChunkingOutputStreamAdapter::flush() {
 void SMTPChunkingOutputStreamAdapter::cancel() {
 
 	m_bufferSize = 0;
+	m_canCancel = false;
 
 	// Read the responses for the chunks already sent, if they were pipelined
-	if (m_connection->hasExtension("PIPELINING")) {
+	if (m_pipelining) {
 
 		for (unsigned int i = 0 ; i < m_chunkCount ; ++i) {
 			m_connection->readResponse();
@@ -189,9 +202,15 @@ void SMTPChunkingOutputStreamAdapter::cancel() {
 }
 
 
+bool SMTPChunkingOutputStreamAdapter::canCancel() const {
+
+	return m_canCancel;
+}
+
+
 size_t SMTPChunkingOutputStreamAdapter::getBlockSize() {
 
-	return sizeof(m_buffer);
+	return m_buffer.size();
 }
 
 

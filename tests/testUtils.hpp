@@ -311,6 +311,13 @@ public:
 	  */
 	void localSend(const vmime::string& buffer);
 
+	/** Returns whether data sent to the client has not been read by the
+	  * client yet (eg. responses to pipelined commands).
+	  *
+	  * @return true if the client has not read all the data sent to it
+	  */
+	bool hasUnreadLocalData() const;
+
 	/** Receive data from client.
 	  *
 	  * @param buffer buffer in which to store received data

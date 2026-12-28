@@ -642,44 +642,60 @@ VMIME_TEST_SUITE_BEGIN(SMTPIntegrationTest)
 		}
 	}
 
-	// If an error occurs while a message object is generated, after the
-	// DATA command (eg. read error on an attachment), the transfer cannot be
-	// cancelled: the connection is closed, and the message is not delivered
+	// If an error occurs while a message object is generated (eg. read error
+	// on an attachment), the message is not delivered. After the DATA
+	// command, the transfer cannot be cancelled: the connection is closed.
+	// With BDAT, the transaction is reset (RFC 3030, section 2), and the
+	// connection remains usable
 	void testSendMessage_GenerationError() {
 
-		const vmime::string id = makeUniqueName("vmime-message");
+		for (int chunking = 0 ; chunking < 2 ; ++chunking) {
 
-		// Larger than the buffer of the data (64 KB): some data has been sent
-		// when the error occurs
-		const vmime::string data = makeBinaryData(200000);
+			const std::string label = chunking ? "BDAT" : "DATA";
+			const vmime::string id = makeUniqueName("vmime-message");
 
-		vmime::shared_ptr <vmime::message> msg = createTestMessageObject(id);
+			// Larger than the buffer of the data (64 KB with DATA, 256 KB with
+			// BDAT, once encoded): some data has been sent when the error occurs
+			const vmime::string data = makeBinaryData(300000);
 
-		msg->getBody()->getPartAt(1)->getBody()->setContents(
-			vmime::make_shared <vmime::streamContentHandler>(
-				vmime::make_shared <failingInputStream>(data), data.length()
-			)
-		);
+			vmime::shared_ptr <vmime::message> msg = createTestMessageObject(id);
 
-		vmime::shared_ptr <recordingTracer> tracer;
-		vmime::shared_ptr <vmime::net::transport> transport = createPostfixTransport(tracer);
+			msg->getBody()->getPartAt(1)->getBody()->setContents(
+				vmime::make_shared <vmime::streamContentHandler>(
+					vmime::make_shared <failingInputStream>(data), data.length()
+				)
+			);
 
-		transport->setProperty("options.chunking", false);
-		transport->connect();
+			vmime::shared_ptr <recordingTracer> tracer;
+			vmime::shared_ptr <vmime::net::transport> transport = createPostfixTransport(tracer);
 
-		VASSERT_THROW("Send", transport->send(msg), vmime::exception);
-		VASSERT_TRUE("DATA", hasSentLine(tracer, "DATA"));
-		VASSERT_FALSE("Connected", transport->isConnected());
+			transport->setProperty("options.chunking", chunking != 0);
+			transport->connect();
 
-		// The connection can be established again, to send another message
-		transport->connect();
+			VASSERT_THROW(label + ": Send", transport->send(msg), vmime::exception);
 
-		sendMessageObject(transport, tracer);
+			if (chunking) {
 
-		transport->disconnect();
+				VASSERT_TRUE(label + ": Chunk sent", hasSentLine(tracer, "BDAT 262144"));
+				VASSERT_TRUE(label + ": RSET", hasSentLine(tracer, "RSET"));
+				VASSERT_TRUE(label + ": Connected", transport->isConnected());
 
-		// The first message was refused before the second one was sent
-		VASSERT_TRUE("Not delivered", fetchDeliveredMessage(id, /* wait */ false).empty());
+			} else {
+
+				VASSERT_TRUE(label + ": DATA", hasSentLine(tracer, "DATA"));
+				VASSERT_FALSE(label + ": Connected", transport->isConnected());
+
+				// The connection can be established again, to send another message
+				transport->connect();
+			}
+
+			sendMessageObject(transport, tracer);
+
+			transport->disconnect();
+
+			// The first message was refused before the second one was sent
+			VASSERT_TRUE(label + ": Not delivered", fetchDeliveredMessage(id, /* wait */ false).empty());
+		}
 	}
 
 VMIME_TEST_SUITE_END
