@@ -397,6 +397,11 @@ void SMTPTransport::connect() {
 		dynamicCast <SMTPTransport>(shared_from_this()), getAuthenticator()
 	);
 
+	// No transaction has been started on this connection: there is nothing
+	// to reset before the first message, even if a message has been sent on
+	// a previous connection
+	m_needReset = false;
+
 	m_connection->connect();
 }
 

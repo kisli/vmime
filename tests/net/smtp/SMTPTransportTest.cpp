@@ -771,6 +771,7 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VMIME_TEST(testRejectedRecipient_DATAAccepted)
 		VMIME_TEST(testNoRecipientAccepted_DATAAccepted)
 		VMIME_TEST(testRejectedSender)
+		VMIME_TEST(testNoResetAfterReconnection)
 		VMIME_TEST(testReconnectAfterTimeout)
 		VMIME_TEST(testDisconnectAfterTimeout)
 		VMIME_TEST(testSendTimeout)
@@ -3840,6 +3841,64 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		);
 
 		VASSERT_EQ("Delivered", 1, eightBitSMTPTestSocket::getMessages().size());
+	}
+
+	// No transaction has been started on a new connection: RSET is not sent
+	// before the first message, even if a message has been sent on a previous
+	// connection
+	void testNoResetAfterReconnection() {
+
+		vmime::shared_ptr <vmime::net::transport> tr = create8bitTransport({});
+
+		const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+
+		// After a disconnection
+		VASSERT_EQ(
+			"1.1 Send",
+			"",
+			sendWithEnvelope(tr, "expediteur@test.vmime.org", { "recipient@test.vmime.org" })
+		);
+
+		tr->disconnect();
+		tr->connect();
+
+		size_t count = commands.size();
+
+		VASSERT_EQ(
+			"1.2 Send",
+			"",
+			sendWithEnvelope(tr, "expediteur@test.vmime.org", { "recipient@test.vmime.org" })
+		);
+
+		VASSERT_EQ("1.3 MAIL", "MAIL FROM:<expediteur@test.vmime.org>", commands.at(count));
+
+		// After the connection has been closed by an error (here, while the
+		// message data was sent with DATA)
+		vmime::mailboxList recips;
+		recips.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+
+		failingInputStream is("Message data\r\n");
+
+		VASSERT_THROW(
+			"2.1 Send",
+			tr->send(vmime::mailbox("expediteur@test.vmime.org"), recips, is, 0),
+			vmime::exception
+		);
+
+		VASSERT_FALSE("2.2 Disconnected", tr->isConnected());
+
+		tr->connect();
+
+		count = commands.size();
+
+		VASSERT_EQ(
+			"2.3 Send",
+			"",
+			sendWithEnvelope(tr, "expediteur@test.vmime.org", { "recipient@test.vmime.org" })
+		);
+
+		VASSERT_EQ("2.4 MAIL", "MAIL FROM:<expediteur@test.vmime.org>", commands.at(count));
+		VASSERT_EQ("2.5 Delivered", 3, eightBitSMTPTestSocket::getMessages().size());
 	}
 
 	void testReconnectAfterTimeout() {
