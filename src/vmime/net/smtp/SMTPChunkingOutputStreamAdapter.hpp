@@ -34,6 +34,8 @@
 #include "vmime/utility/outputStream.hpp"
 #include "vmime/utility/progressListener.hpp"
 
+#include <vector>
+
 
 namespace vmime {
 namespace net {
@@ -88,7 +90,9 @@ private:
 
 	shared_ptr <SMTPConnection> m_connection;
 
-	byte_t m_buffer[262144];  // 256 KB
+	// Data of the chunk being filled (256 KB): it is allocated on the heap,
+	// as the adapter is usually on the stack, which may be small
+	std::vector <byte_t> m_buffer;
 	size_t m_bufferSize;
 
 	unsigned int m_chunkCount;

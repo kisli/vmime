@@ -46,6 +46,7 @@ SMTPChunkingOutputStreamAdapter::SMTPChunkingOutputStreamAdapter(
 	utility::progressListener* progress
 )
 	: m_connection(conn),
+	  m_buffer(262144 /* 256 KB */),
 	  m_bufferSize(0),
 	  m_chunkCount(0),
 	  m_canCancel(true),
@@ -139,19 +140,19 @@ void SMTPChunkingOutputStreamAdapter::writeImpl(
 	while (curCount != 0) {
 
 		// Fill the buffer
-		const size_t remaining = sizeof(m_buffer) - m_bufferSize;
+		const size_t remaining = m_buffer.size() - m_bufferSize;
 		const size_t bytesToCopy = std::min(remaining, curCount);
 
-		std::copy(curData, curData + bytesToCopy, m_buffer + m_bufferSize);
+		std::copy(curData, curData + bytesToCopy, m_buffer.begin() + m_bufferSize);
 
 		m_bufferSize += bytesToCopy;
 		curData += bytesToCopy;
 		curCount -= bytesToCopy;
 
 		// If the buffer is full, send this chunk
-		if (m_bufferSize >= sizeof(m_buffer)) {
+		if (m_bufferSize >= m_buffer.size()) {
 
-			sendChunk(m_buffer, m_bufferSize, /* last */ false);
+			sendChunk(&m_buffer[0], m_bufferSize, /* last */ false);
 			m_bufferSize = 0;
 		}
 	}
@@ -160,7 +161,7 @@ void SMTPChunkingOutputStreamAdapter::writeImpl(
 
 void SMTPChunkingOutputStreamAdapter::flush() {
 
-	sendChunk(m_buffer, m_bufferSize, /* last */ true);
+	sendChunk(&m_buffer[0], m_bufferSize, /* last */ true);
 	m_bufferSize = 0;
 
 	if (m_progress) {
@@ -205,7 +206,7 @@ bool SMTPChunkingOutputStreamAdapter::canCancel() const {
 
 size_t SMTPChunkingOutputStreamAdapter::getBlockSize() {
 
-	return sizeof(m_buffer);
+	return m_buffer.size();
 }
 
 
