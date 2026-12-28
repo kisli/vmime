@@ -171,6 +171,12 @@ void testSocket::localSend(const vmime::string& buffer) {
 }
 
 
+bool testSocket::hasUnreadLocalData() const {
+
+	return !m_inBuffer.empty();
+}
+
+
 void testSocket::localReceive(vmime::string& buffer) {
 
 	buffer = m_outBuffer;

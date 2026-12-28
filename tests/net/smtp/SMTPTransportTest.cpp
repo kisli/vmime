@@ -783,6 +783,7 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VMIME_TEST(testGenerationErrorDuringData)
 		VMIME_TEST(testGenerationErrorDuringChunking)
 		VMIME_TEST(testGenerationErrorDuringChunking_ResetFailed)
+		VMIME_TEST(testChunking_PipeliningOption)
 		VMIME_TEST(testSASLInitialResponse)
 		VMIME_TEST(testSASLInitialResponse_MaxLength)
 		VMIME_TEST(testSASLInitialResponse_TooLong)
@@ -4208,6 +4209,74 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 		VASSERT_FALSE("Connected", tr->isConnected());
 		VASSERT_EQ("Connection closed", 0, failingSMTPTestSocket::getConnectedCount());
 		VASSERT_EQ("Message not delivered", 0, failingSMTPTestSocket::getDeliveredCount());
+	}
+
+	// BDAT commands are pipelined (RFC 2920) only if pipelining is enabled,
+	// as the envelope commands, even if the server supports it
+	void testChunking_PipeliningOption() {
+
+		vmime::mailboxList recips;
+		recips.appendMailbox(vmime::make_shared <vmime::mailbox>("recipient@test.vmime.org"));
+
+		for (int enabled = 0 ; enabled < 2 ; ++enabled) {
+
+			const std::string label = enabled ? "Enabled: " : "Disabled: ";
+
+			// Message sent in three chunks
+			{
+				vmime::shared_ptr <vmime::net::transport> tr =
+					create8bitTransport({ "CHUNKING", "PIPELINING" });
+
+				tr->setProperty("options.pipelining", enabled != 0);
+
+				const vmime::string data = "Subject: Test\r\n\r\n" + SMTPTestMessage::getLines(600000, 'x');
+				vmime::utility::inputStreamStringAdapter is(data);
+
+				VASSERT_NO_THROW(
+					label + "1.1 Send",
+					tr->send(vmime::mailbox("expediteur@test.vmime.org"), recips, is, data.length())
+				);
+
+				const std::vector <vmime::string>& commands = eightBitSMTPTestSocket::getCommands();
+				const std::vector <vmime::string>& pipelined = eightBitSMTPTestSocket::getPipelinedCommands();
+
+				VASSERT_EQ(label + "1.2 Count", 5, commands.size());
+				VASSERT_EQ(label + "1.3 Delivered", 1, eightBitSMTPTestSocket::getMessages().size());
+
+				if (enabled) {
+
+					// Responses to MAIL and RCPT are read together, and so are the
+					// responses to the BDAT commands, after the last chunk
+					VASSERT_EQ(label + "1.4 Pipelined", 3, pipelined.size());
+					VASSERT_EQ(label + "1.5 RCPT", commands[1], pipelined[0]);
+					VASSERT_EQ(label + "1.6 BDAT", commands[3], pipelined[1]);
+					VASSERT_EQ(label + "1.7 BDAT LAST", commands[4], pipelined[2]);
+
+				} else {
+
+					VASSERT_TRUE(label + "1.4 Not pipelined", pipelined.empty());
+				}
+			}
+
+			// Error after a chunk has been sent: the responses to the chunks
+			// already sent are read once, before RSET
+			{
+				vmime::shared_ptr <vmime::net::transport> tr =
+					create8bitTransport({ "CHUNKING", "PIPELINING" });
+
+				tr->setProperty("options.pipelining", enabled != 0);
+
+				failingInputStream is(SMTPTestMessage::getLines(300000, 'x'));
+
+				VASSERT_THROW(
+					label + "2.1 Send",
+					tr->send(vmime::mailbox("expediteur@test.vmime.org"), recips, is, 0),
+					vmime::exception
+				);
+
+				checkChunkingCancelled(label + "2.", tr, /* chunkSent */ true);
+			}
+		}
 	}
 
 	static void connectSASL(const vmime::string& password, const bool allowPlaintext = true) {

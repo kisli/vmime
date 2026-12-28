@@ -43,11 +43,13 @@ namespace smtp {
 SMTPChunkingOutputStreamAdapter::SMTPChunkingOutputStreamAdapter(
 	const shared_ptr <SMTPConnection>& conn,
 	const size_t size,
-	utility::progressListener* progress
+	utility::progressListener* progress,
+	const bool pipelining
 )
 	: m_connection(conn),
 	  m_buffer(262144 /* 256 KB */),
 	  m_bufferSize(0),
+	  m_pipelining(pipelining),
 	  m_chunkCount(0),
 	  m_canCancel(true),
 	  m_totalSize(size),
@@ -93,8 +95,8 @@ void SMTPChunkingOutputStreamAdapter::sendChunk(
 		m_connection->getTracer()->traceSendBytes(count);
 	}
 
-	// If PIPELINING is not supported, read one response for this BDAT command
-	if (!m_connection->hasExtension("PIPELINING")) {
+	// Without pipelining, read one response for this BDAT command
+	if (!m_pipelining) {
 
 		shared_ptr <SMTPResponse> resp = m_connection->readResponse();
 
@@ -103,7 +105,7 @@ void SMTPChunkingOutputStreamAdapter::sendChunk(
 			throw exceptions::command_error("BDAT", resp->getText());
 		}
 
-	// If PIPELINING is supported, read one response for each chunk (ie. number
+	// With pipelining (RFC 2920), read one response for each chunk (ie. number
 	// of BDAT commands issued) after the last chunk has been sent
 	} else if (last) {
 
@@ -178,7 +180,7 @@ void SMTPChunkingOutputStreamAdapter::cancel() {
 	m_canCancel = false;
 
 	// Read the responses for the chunks already sent, if they were pipelined
-	if (m_connection->hasExtension("PIPELINING")) {
+	if (m_pipelining) {
 
 		for (unsigned int i = 0 ; i < m_chunkCount ; ++i) {
 			m_connection->readResponse();

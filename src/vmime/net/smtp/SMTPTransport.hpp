@@ -294,6 +294,14 @@ private:
 		const bool canonicalize
 	);
 
+	/** Return whether the PIPELINING extension (RFC 2920) can be used: it
+	  * must be supported by the server, and enabled in the service properties.
+	  *
+	  * @return true if commands can be sent without waiting for the
+	  * responses to the previous ones
+	  */
+	bool canUsePipelining();
+
 	/** Return whether the CHUNKING extension (RFC 3030) can be used: it must
 	  * be supported by the server, and enabled in the service properties.
 	  *

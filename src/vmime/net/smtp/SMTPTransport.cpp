@@ -912,9 +912,7 @@ void SMTPTransport::sendEnvelope(
 	auto opts = dynamic_cast <const SMTPSendOptions*>(&options);
 
 	const bool needReset = m_needReset;
-	const bool hasPipelining = m_connection->hasExtension("PIPELINING") &&
-		getInfos().getPropertyValue <bool>(getSession(),
-			dynamic_cast <const SMTPServiceInfos&>(getInfos()).getProperties().PROPERTY_OPTIONS_PIPELINING);
+	const bool hasPipelining = canUsePipelining();
 
 	shared_ptr <SMTPResponse> resp;
 	shared_ptr <SMTPCommandSet> commands = SMTPCommandSet::create(hasPipelining);
@@ -1332,6 +1330,14 @@ void SMTPTransport::send(
 }
 
 
+bool SMTPTransport::canUsePipelining() {
+
+	return m_connection->hasExtension("PIPELINING") &&
+		getInfos().getPropertyValue <bool>(getSession(),
+			dynamic_cast <const SMTPServiceInfos&>(getInfos()).getProperties().PROPERTY_OPTIONS_PIPELINING);
+}
+
+
 bool SMTPTransport::canUseChunking() {
 
 	return m_connection->hasExtension("CHUNKING") &&
@@ -1355,7 +1361,7 @@ void SMTPTransport::sendChunks(
 	const bool canonicalize
 ) {
 
-	SMTPChunkingOutputStreamAdapter chunkStream(m_connection, size, progress);
+	SMTPChunkingOutputStreamAdapter chunkStream(m_connection, size, progress, canUsePipelining());
 
 	try {
 

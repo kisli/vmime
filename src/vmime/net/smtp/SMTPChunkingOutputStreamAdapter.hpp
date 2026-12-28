@@ -51,10 +51,21 @@ class VMIME_EXPORT SMTPChunkingOutputStreamAdapter : public utility::outputStrea
 
 public:
 
+	/** Creates an adapter which sends the data written to it by chunks,
+	  * with BDAT commands.
+	  *
+	  * @param conn SMTP connection
+	  * @param size size of the data (estimated, or 0 if not known)
+	  * @param progress progress listener, or NULL if not used
+	  * @param pipelining if true, the responses to the BDAT commands are
+	  * read after the last chunk has been sent (RFC 2920); otherwise, the
+	  * response to each BDAT command is read before the next one is sent
+	  */
 	SMTPChunkingOutputStreamAdapter(
 		const shared_ptr <SMTPConnection>& conn,
 		const size_t size,
-		utility::progressListener* progress
+		utility::progressListener* progress,
+		const bool pipelining
 	);
 
 	void flush();
@@ -95,6 +106,7 @@ private:
 	std::vector <byte_t> m_buffer;
 	size_t m_bufferSize;
 
+	bool m_pipelining;
 	unsigned int m_chunkCount;
 	bool m_canCancel;
 
