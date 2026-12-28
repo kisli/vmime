@@ -3501,7 +3501,8 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 
 	// The progress of the sending of raw data is notified with the size
 	// given as total, or with the size of the data if it is greater (eg.
-	// if the size given is 0, as it is not known)
+	// if the size given is 0, as it is not known). The final total is the
+	// size of the data, even if the size given was greater (eg. estimated)
 	void testProgress_RawData() {
 
 		const vmime::string data = "Subject: Test\r\n\r\nHello\r\n";
@@ -3510,7 +3511,7 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 
 			const std::string label = chunking ? "BDAT" : "DATA";
 
-			for (const size_t size : { data.length(), static_cast <size_t>(0) }) {
+			for (const size_t size : { data.length(), static_cast <size_t>(0), data.length() + 100 }) {
 
 				vmime::shared_ptr <vmime::net::transport> tr =
 					create8bitTransport(
@@ -3527,7 +3528,9 @@ VMIME_TEST_SUITE_BEGIN(SMTPTransportTest)
 
 				VASSERT_EQ(
 					label + ", size " + std::to_string(size),
-					"start " + std::to_string(size) + ", progress 24/24, stop 24",
+					"start " + std::to_string(size) +
+						", progress 24/" + std::to_string(std::max(size, data.length())) +
+						", stop 24",
 					listener.toString()
 				);
 			}

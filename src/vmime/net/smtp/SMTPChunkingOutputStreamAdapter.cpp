@@ -164,8 +164,10 @@ void SMTPChunkingOutputStreamAdapter::flush() {
 	sendChunk(&m_buffer[0], m_bufferSize, /* last */ true);
 	m_bufferSize = 0;
 
+	// The final total is the size of the data actually sent, which may be
+	// lower than the size given (eg. if it was estimated)
 	if (m_progress) {
-		m_progress->stop(m_totalSize);
+		m_progress->stop(m_totalSent);
 	}
 }
 
