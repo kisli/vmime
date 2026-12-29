@@ -22,9 +22,45 @@
 //
 
 #include "vmime/bodyPart.hpp"
+#include "vmime/headerFieldFactory.hpp"
+
+#include "vmime/utility/details/countingOutputStream.hpp"
 
 
 namespace vmime {
+
+
+namespace {
+
+
+// Content-Transfer-Encoding field to write after the fields of the header of
+// a part, or null if none: if the header has no such field, the contents of
+// the body are written with their own encoding, if they are encoded (see
+// body::getEncoding()), which must then be declared, unless it is 7bit, which
+// is assumed if the field is not present (RFC 2045, section 6.1)
+shared_ptr <headerField> getImplicitEncodingField(const header& hdr, const body& bdy) {
+
+	// The contents of a multipart body are not written
+	if (hdr.hasField(fields::CONTENT_TRANSFER_ENCODING) || bdy.getPartCount() != 0) {
+		return null;
+	}
+
+	const encoding enc = bdy.getEncoding();
+
+	if (enc == encoding(encodingTypes::SEVEN_BIT)) {
+		return null;
+	}
+
+	shared_ptr <headerField> field =
+		headerFieldFactory::getInstance()->create(fields::CONTENT_TRANSFER_ENCODING);
+
+	field->setValue(enc);
+
+	return field;
+}
+
+
+} // namespace
 
 
 bodyPart::bodyPart()
@@ -68,6 +104,12 @@ void bodyPart::generateImpl(
 
 	m_header->generate(ctx, os);
 
+	if (shared_ptr <headerField> encField = getImplicitEncodingField(*m_header, *m_body)) {
+
+		encField->generate(ctx, os);
+		os << CRLF;
+	}
+
 	os << CRLF;
 
 	m_body->generate(ctx, os);
@@ -80,7 +122,17 @@ void bodyPart::generateImpl(
 
 size_t bodyPart::getGeneratedSize(const generationContext& ctx) {
 
-	return m_header->getGeneratedSize(ctx) + 2 /* CRLF */ + m_body->getGeneratedSize(ctx);
+	size_t size = m_header->getGeneratedSize(ctx) + 2 /* CRLF */ + m_body->getGeneratedSize(ctx);
+
+	if (shared_ptr <headerField> encField = getImplicitEncodingField(*m_header, *m_body)) {
+
+		utility::details::countingOutputStream counter;
+		encField->generate(ctx, counter);
+
+		size += counter.getCount() + 2 /* CRLF */;
+	}
+
+	return size;
 }
 
 

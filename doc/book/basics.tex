@@ -640,6 +640,27 @@ whereas data whose length is not known (0) would be generated as empty.
 You will see later that the {\vcode vmime::fileAttachment} class already
 encapsulates all the mechanics to create an attachment from a file.
 
+If the data is already encoded (for exemple, Base64 data received from another
+application), give its encoding to the content handler: VMime then writes it
+as is, rather than encoding it again. If the part has no
+\emph{Content-Transfer-Encoding} field, this encoding is declared in this
+field when the part is generated, unless it is 7bit, which is assumed if the
+field is not present (RFC 2045, section 6.1). If the part has this field, the
+data is decoded, then encoded again with the encoding of the field, if it is
+not the same:
+
+\begin{lstlisting}[caption={Setting data which is already encoded}]
+// "Hello from VMime", encoded in Base64
+vmime::shared_ptr <vmime::contentHandler> cth =
+   vmime::make_shared <vmime::stringContentHandler>(
+      "SGVsbG8gZnJvbSBWTWltZQ==",
+      vmime::encoding(vmime::encodingTypes::BASE64)
+   );
+
+// Written as is, with "Content-Transfer-Encoding: base64"
+part->getBody()->setContents(cth);
+\end{lstlisting}
+
 
 % ============================================================================
 \section{Character sets, charsets and conversions\label{section_charsets}}

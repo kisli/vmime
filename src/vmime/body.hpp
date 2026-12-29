@@ -182,7 +182,9 @@ public:
 	  */
 	shared_ptr <const contentHandler> getContents() const;
 
-	/** Set the body contents.
+	/** Set the body contents. If the parent part has no Content-Transfer-Encoding
+	  * field, encoded contents (eg. Base64 data) are written as is, and their
+	  * encoding is declared when the part is generated (see getEncoding()).
 	  *
 	  * @param contents new body contents
 	  */
@@ -268,9 +270,13 @@ public:
 	  */
 	void setEncoding(const encoding& enc);
 
-	/** Return the encoding used to encode the body contents.
-	  * This is a shortcut for getHeader()->ContentTransferEncoding()->getValue()
-	  * on the parent part.
+	/** Return the encoding used to encode the body contents: the value of
+	  * the Content-Transfer-Encoding field of the parent part, if it has one.
+	  * Otherwise, the contents are written with their own encoding, if they
+	  * are encoded (see contentHandler::isEncoded()), or else as 7bit. This
+	  * encoding is then declared in a Content-Transfer-Encoding field when
+	  * the part is generated, unless it is 7bit, which is assumed if the
+	  * field is not present (RFC 2045, section 6.1).
 	  *
 	  * @return encoding of body contents
 	  */
