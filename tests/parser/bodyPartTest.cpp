@@ -62,6 +62,7 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 	VMIME_TEST_LIST_BEGIN
 		VMIME_TEST(testParse)
 		VMIME_TEST(testGenerate)
+		VMIME_TEST(testGenerate_EncodingFromContents)
 		VMIME_TEST(testParseGuessBoundary)
 		VMIME_TEST(testParseGuessBoundaryWithTransportPadding)
 		VMIME_TEST(testParseGuessBoundaryLongTransportPadding)
@@ -182,6 +183,94 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 		p1.getBody()->setContents(vmime::make_shared <vmime::stringContentHandler>("Baz"));
 
 		VASSERT_EQ("1", "Foo: bar\r\n\r\nBaz", p1.generate());
+	}
+
+	// If a part has no Content-Transfer-Encoding field, its contents are
+	// written with their own encoding, which must then be declared, as 7bit
+	// is assumed if the field is not present (RFC 2045, section 6.1)
+	void testGenerate_EncodingFromContents() {
+
+		const vmime::encoding base64(vmime::encodingTypes::BASE64);
+
+		// Base64 data
+		{
+			vmime::bodyPart p;
+			p.getHeader()->ContentType()->setValue(vmime::mediaType("application/octet-stream"));
+			p.getBody()->setContents(vmime::make_shared <vmime::stringContentHandler>("SGVsbG8=", base64));
+
+			const vmime::string generated = p.generate();
+
+			VASSERT_EQ(
+				"1.1",
+				"Content-Type: application/octet-stream\r\n"
+				"Content-Transfer-Encoding: base64\r\n"
+				"\r\n"
+				"SGVsbG8=",
+				generated
+			);
+
+			VASSERT_EQ(
+				"1.2 Size",
+				generated.length(),
+				p.getGeneratedSize(vmime::generationContext::getDefaultContext())
+			);
+
+			// The field is only written: the header is not modified
+			VASSERT_FALSE("1.3 Header", p.getHeader()->hasField(vmime::fields::CONTENT_TRANSFER_ENCODING));
+
+			// The data is decoded when the part is parsed
+			vmime::bodyPart parsed;
+			parsed.parse(generated);
+
+			vmime::string decoded;
+			vmime::utility::outputStreamStringAdapter os(decoded);
+			parsed.getBody()->getContents()->extract(os);
+
+			VASSERT_EQ("1.4 Decoded", "Hello", decoded);
+		}
+
+		// 8-bit data
+		{
+			vmime::bodyPart p;
+			p.getBody()->setContents(
+				vmime::make_shared <vmime::stringContentHandler>(
+					"Caf\xc3\xa9", vmime::encoding(vmime::encodingTypes::EIGHT_BIT)
+				)
+			);
+
+			VASSERT_EQ("2", "Content-Transfer-Encoding: 8bit\r\n\r\nCaf\xc3\xa9", p.generate());
+		}
+
+		// 7bit is not declared, as it is assumed: a part parsed without the
+		// field is generated as it was parsed
+		{
+			const vmime::string data = "Content-Type: text/plain\r\n\r\nHello\r\n";
+
+			vmime::bodyPart p;
+			p.parse(data);
+
+			VASSERT_EQ("3", data, p.generate());
+		}
+
+		// The field of the header is used if it is present
+		{
+			vmime::bodyPart p;
+			p.getHeader()->ContentTransferEncoding()->setValue(
+				vmime::encoding(vmime::encodingTypes::QUOTED_PRINTABLE)
+			);
+			p.getBody()->setContents(vmime::make_shared <vmime::stringContentHandler>("SGVsbG8=", base64));
+
+			VASSERT_EQ("4", "Content-Transfer-Encoding: quoted-printable\r\n\r\nHello", p.generate());
+		}
+
+		// The contents of a multipart body are not written
+		{
+			vmime::bodyPart p;
+			p.getBody()->setContents(vmime::make_shared <vmime::stringContentHandler>("SGVsbG8=", base64));
+			p.getBody()->appendPart(vmime::make_shared <vmime::bodyPart>());
+
+			VASSERT_EQ("5", vmime::string::npos, p.generate().find("Content-Transfer-Encoding"));
+		}
 	}
 
 	void testPrologEpilog() {
