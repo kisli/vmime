@@ -152,27 +152,35 @@ public:
 	  */
 	std::vector <shared_ptr <bodyPart> > getPartList();
 
-	/** Return the prolog text.
+	/** Return the prolog text. For a parsed body, it is the preamble as
+	  * found in the message, with its line breaks.
 	  *
 	  * @return prolog text
 	  */
 	const string& getPrologText() const;
 
-	/** Set the prolog text.
+	/** Set the prolog text. Its lines may end with CRLF, LF or CR: they
+	  * end with CRLF when the body is generated.
 	  *
 	  * @param prologText new prolog text
+	  * @throw exceptions::invalid_argument if the text is not US-ASCII
+	  * text (see isValidPrologEpilogText())
 	  */
 	void setPrologText(const string& prologText);
 
-	/** Return the epilog text.
+	/** Return the epilog text. For a parsed body, it is the epilogue as
+	  * found in the message, with its line breaks, except the last one.
 	  *
 	  * @return epilog text
 	  */
 	const string& getEpilogText() const;
 
-	/** Set the epilog text.
+	/** Set the epilog text. Its lines may end with CRLF, LF or CR: they
+	  * end with CRLF when the body is generated.
 	  *
 	  * @param epilogText new epilog text
+	  * @throw exceptions::invalid_argument if the text is not US-ASCII
+	  * text (see isValidPrologEpilogText())
 	  */
 	void setEpilogText(const string& epilogText);
 
@@ -295,6 +303,16 @@ public:
 	  */
 	static bool isValidBoundary(const string& boundary);
 
+	/** Test whether a text can be used as the prolog or epilog text of a
+	  * multipart body: it must be US-ASCII text, without NUL characters
+	  * (RFC 2046, section 5.1.1, and RFC 5322, section 3.5). Its lines may
+	  * end with CRLF, LF or CR.
+	  *
+	  * @param text text to test
+	  * @return true if the text is valid, false otherwise
+	  */
+	static bool isValidPrologEpilogText(const string& text);
+
 	shared_ptr <component> clone() const;
 	void copyFrom(const component& other);
 	body& operator=(const body& other);
@@ -305,8 +323,8 @@ public:
 
 private:
 
-	text getActualPrologText(const generationContext& ctx) const;
-	text getActualEpilogText(const generationContext& ctx) const;
+	string getActualPrologText(const generationContext& ctx) const;
+	string getActualEpilogText(const generationContext& ctx) const;
 
 	/** Return the boundary which separates the parts when the body is
 	  * generated: the one of the Content-Type field, if specified, or the

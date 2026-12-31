@@ -22,6 +22,8 @@
 //
 
 #include "vmime/generationContext.hpp"
+#include "vmime/body.hpp"
+#include "vmime/exception.hpp"
 
 
 namespace vmime {
@@ -77,6 +79,10 @@ string generationContext::getPrologText() const {
 
 void generationContext::setPrologText(const string& prologText) {
 
+	if (!body::isValidPrologEpilogText(prologText)) {
+		throw exceptions::invalid_argument();
+	}
+
 	m_prologText = prologText;
 }
 
@@ -88,6 +94,10 @@ string generationContext::getEpilogText() const {
 
 
 void generationContext::setEpilogText(const string& epilogText) {
+
+	if (!body::isValidPrologEpilogText(epilogText)) {
+		throw exceptions::invalid_argument();
+	}
 
 	m_epilogText = epilogText;
 }

@@ -28,6 +28,7 @@
 #include "vmime/text.hpp"
 
 #include "vmime/utility/random.hpp"
+#include "vmime/utility/stringUtils.hpp"
 
 #include "vmime/utility/seekableInputStreamRegionAdapter.hpp"
 #include "vmime/utility/filteredStream.hpp"
@@ -302,15 +303,11 @@ void body::parseImpl(
 
 			if (index == 0) {
 
+				// The preamble is kept as is: it is not a header field, so it
+				// is neither unfolded nor decoded (RFC 2046, section 5.1.1)
 				if (partEnd > partStart) {
-
-					vmime::text text;
-					text.parse(ctx, parser, partStart, partEnd);
-
-					m_prologText = text.getWholeBuffer();
-
+					m_prologText = parser->extract(partStart, partEnd);
 				} else {
-
 					m_prologText = "";
 				}
 
@@ -355,13 +352,18 @@ void body::parseImpl(
 
 			m_parts.push_back(part);
 
-		// Treat remaining text as epilog
+		// Treat remaining text as epilog, kept as is like the preamble, except
+		// for its last line break, as one is written after it when the body
+		// is generated
 		} else if (partStart < end) {
 
-			vmime::text text;
-			text.parse(ctx, parser, partStart, end);
+			m_epilogText = parser->extract(partStart, end);
 
-			m_epilogText = text.getWholeBuffer();
+			if (utility::stringUtils::endsWith(m_epilogText, "\r\n")) {
+				m_epilogText.erase(m_epilogText.length() - 2);
+			} else if (utility::stringUtils::endsWith(m_epilogText, "\n")) {
+				m_epilogText.erase(m_epilogText.length() - 1);
+			}
 		}
 
 	// Treat the contents as 'simple' data
@@ -405,38 +407,72 @@ void body::parseImpl(
 }
 
 
-text body::getActualPrologText(const generationContext& ctx) const {
+string body::getActualPrologText(const generationContext& ctx) const {
 
-	const string& prologText =
-		m_prologText.empty()
-			? (isRootPart()
-				? ctx.getPrologText()
-				: NULL_STRING
-			  )
-			: m_prologText;
-
-	if (prologText.empty()) {
-		return text();
-	} else {
-		return text(prologText, vmime::charset("us-ascii"));
+	if (m_prologText.empty() && isRootPart()) {
+		return ctx.getPrologText();
 	}
+
+	return m_prologText;
 }
 
 
-text body::getActualEpilogText(const generationContext& ctx) const {
+string body::getActualEpilogText(const generationContext& ctx) const {
 
-	const string& epilogText =
-		m_epilogText.empty()
-			? (isRootPart()
-				? ctx.getEpilogText()
-				: NULL_STRING
-			  )
-			: m_epilogText;
+	if (m_epilogText.empty() && isRootPart()) {
+		return ctx.getEpilogText();
+	}
 
-	if (epilogText.empty()) {
-		return text();
-	} else {
-		return text(epilogText, vmime::charset("us-ascii"));
+	return m_epilogText;
+}
+
+
+// Writes the prolog or epilog text of a multipart body, followed by CRLF
+// (nothing if the text is empty). Lines end with CRLF, even if the text
+// uses another convention (eg. LF only, as stored on Unix), as CR and LF
+// must only occur together in a message (RFC 5322, section 2.3, and
+// RFC 5321, section 2.3.8). Each line is folded separately.
+static void generateMultipartText(
+	const generationContext& ctx,
+	utility::outputStream& os,
+	const string& str
+) {
+
+	if (str.empty()) {
+		return;
+	}
+
+	size_t lineStart = 0;
+
+	while (true) {
+
+		const size_t lineEnd = str.find_first_of("\r\n", lineStart);
+
+		if (lineEnd != lineStart) {
+
+			const text line(
+				str.substr(lineStart, lineEnd == string::npos ? string::npos : lineEnd - lineStart),
+				vmime::charset("us-ascii")
+			);
+
+			line.encodeAndFold(
+				ctx, os, 0, NULL,
+				text::FORCE_NO_ENCODING | text::NO_NEW_LINE_SEQUENCE
+			);
+		}
+
+		os << CRLF;
+
+		if (lineEnd == string::npos) {
+			break;
+		}
+
+		// Skip the line break: CRLF, CR or LF
+		if (str[lineEnd] == '\r' && lineEnd + 1 < str.length() && str[lineEnd + 1] == '\n') {
+			lineStart = lineEnd + 2;
+		} else {
+			lineStart = lineEnd + 1;
+		}
 	}
 }
 
@@ -471,18 +507,7 @@ void body::generateImpl(
 
 		const string boundary = getActualBoundary();
 
-		const text prologText = getActualPrologText(ctx);
-		const text epilogText = getActualEpilogText(ctx);
-
-		if (!prologText.isEmpty()) {
-
-			prologText.encodeAndFold(
-				ctx, os, 0, NULL,
-				text::FORCE_NO_ENCODING | text::NO_NEW_LINE_SEQUENCE
-			);
-
-			os << CRLF;
-		}
+		generateMultipartText(ctx, os, getActualPrologText(ctx));
 
 		os << "--" << boundary;
 
@@ -497,15 +522,7 @@ void body::generateImpl(
 
 		os << "--" << CRLF;
 
-		if (!epilogText.isEmpty()) {
-
-			epilogText.encodeAndFold(
-				ctx, os, 0, NULL,
-				text::FORCE_NO_ENCODING | text::NO_NEW_LINE_SEQUENCE
-			);
-
-			os << CRLF;
-		}
+		generateMultipartText(ctx, os, getActualEpilogText(ctx));
 
 		if (newLinePos) {
 			*newLinePos = 0;
@@ -558,35 +575,12 @@ size_t body::getGeneratedSize(const generationContext& ctx) {
 		}
 
 		// Size of prolog/epilog text, each followed by CRLF
-		const text prologText = getActualPrologText(ctx);
+		utility::details::countingOutputStream counter;
 
-		if (!prologText.isEmpty()) {
+		generateMultipartText(ctx, counter, getActualPrologText(ctx));
+		generateMultipartText(ctx, counter, getActualEpilogText(ctx));
 
-			utility::details::countingOutputStream counter;
-
-			prologText.encodeAndFold(
-				ctx, counter, 0, NULL,
-				text::FORCE_NO_ENCODING | text::NO_NEW_LINE_SEQUENCE
-			);
-
-			size += counter.getCount() + 2;
-		}
-
-		const text epilogText = getActualEpilogText(ctx);
-
-		if (!epilogText.isEmpty()) {
-
-			utility::details::countingOutputStream counter;
-
-			epilogText.encodeAndFold(
-				ctx, counter, 0, NULL,
-				text::FORCE_NO_ENCODING | text::NO_NEW_LINE_SEQUENCE
-			);
-
-			size += counter.getCount() + 2;
-		}
-
-		return size;
+		return size + counter.getCount();
 
 	// Simple body
 	} else {
@@ -719,6 +713,19 @@ bool body::isValidBoundary(const string& boundary) {
 	}
 
 	return valid;
+}
+
+
+bool body::isValidPrologEpilogText(const string& text) {
+
+	for (const char c : text) {
+
+		if (c == '\0' || !parserHelpers::isAscii(c)) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 
@@ -903,6 +910,10 @@ const string& body::getPrologText() const {
 
 void body::setPrologText(const string& prologText) {
 
+	if (!isValidPrologEpilogText(prologText)) {
+		throw exceptions::invalid_argument();
+	}
+
 	m_prologText = prologText;
 }
 
@@ -914,6 +925,10 @@ const string& body::getEpilogText() const {
 
 
 void body::setEpilogText(const string& epilogText) {
+
+	if (!isValidPrologEpilogText(epilogText)) {
+		throw exceptions::invalid_argument();
+	}
 
 	m_epilogText = epilogText;
 }

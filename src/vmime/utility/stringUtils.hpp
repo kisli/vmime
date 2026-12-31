@@ -169,6 +169,15 @@ public:
 	  */
 	static string trim(const string& str);
 
+	/** Returns whether a string ends with the specified suffix.
+	  *
+	  * @param str string to test
+	  * @param suffix suffix to look for
+	  * @return true if the string ends with the suffix (always true if
+	  * the suffix is empty), false otherwise
+	  */
+	static bool endsWith(const string& str, const string& suffix);
+
 	/** Return the number of 7-bit US-ASCII characters in a string.
 	  *
 	  * @param begin start position

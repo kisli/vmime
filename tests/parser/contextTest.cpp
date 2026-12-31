@@ -33,6 +33,7 @@ VMIME_TEST_SUITE_BEGIN(contextTest)
 		VMIME_TEST(testParsingContextFeedbackNotCopied)
 		VMIME_TEST(testGenerationContextAssignment)
 		VMIME_TEST(testGenerationContextSwitcher)
+		VMIME_TEST(testGenerationContextPrologEpilogText)
 	VMIME_TEST_LIST_END
 
 
@@ -147,6 +148,22 @@ VMIME_TEST_SUITE_BEGIN(contextTest)
 		}
 
 		VASSERT_TRUE("restored wrap", vmime::generationContext::getDefaultContext().getWrapMessageId());
+	}
+
+	// The preamble and epilogue are US-ASCII text, without NUL characters
+	// (RFC 2046, section 5.1.1, and RFC 5322, section 3.5)
+	void testGenerationContextPrologEpilogText() {
+
+		vmime::generationContext ctx;
+		ctx.setPrologText("Prolog\nwith two lines");
+		ctx.setEpilogText("Epilog text");
+
+		VASSERT_THROW("prolog", ctx.setPrologText("Voil\xc3\xa0"), vmime::exceptions::invalid_argument);
+		VASSERT_THROW("epilog", ctx.setEpilogText(vmime::string("a\0b", 3)), vmime::exceptions::invalid_argument);
+
+		// Not modified
+		VASSERT_EQ("prolog text", "Prolog\nwith two lines", ctx.getPrologText());
+		VASSERT_EQ("epilog text", "Epilog text", ctx.getEpilogText());
 	}
 
 VMIME_TEST_SUITE_END
