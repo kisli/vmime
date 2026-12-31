@@ -62,7 +62,8 @@ public:
 
 	/** Sets the prolog text used when generating MIME body parts. This text
 	  * appears before the part, and should be displayed by MUAs which do not
-	  * support MIME. This should be 7-bit ASCII text only.
+	  * support MIME. This should be 7-bit ASCII text only. Its lines may end
+	  * with CRLF, LF or CR: they end with CRLF when the part is generated.
 	  *
 	  * @param prologText MIME prolog text
 	  */
@@ -74,9 +75,10 @@ public:
 	  */
 	string getEpilogText() const;
 
-	/** Sets the epilog text used when generating MIME body parts. This test
+	/** Sets the epilog text used when generating MIME body parts. This text
 	  * appears after the part, and should be displayed by MUAs which do not
-	  * support MIME. This should be 7-bit ASCII text only.
+	  * support MIME. This should be 7-bit ASCII text only. Its lines may end
+	  * with CRLF, LF or CR: they end with CRLF when the part is generated.
 	  */
 	void setEpilogText(const string& epilogText);
 

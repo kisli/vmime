@@ -158,7 +158,8 @@ public:
 	  */
 	const string& getPrologText() const;
 
-	/** Set the prolog text.
+	/** Set the prolog text. Its lines may end with CRLF, LF or CR: they
+	  * end with CRLF when the body is generated.
 	  *
 	  * @param prologText new prolog text
 	  */
@@ -170,7 +171,8 @@ public:
 	  */
 	const string& getEpilogText() const;
 
-	/** Set the epilog text.
+	/** Set the epilog text. Its lines may end with CRLF, LF or CR: they
+	  * end with CRLF when the body is generated.
 	  *
 	  * @param epilogText new epilog text
 	  */
@@ -305,8 +307,8 @@ public:
 
 private:
 
-	text getActualPrologText(const generationContext& ctx) const;
-	text getActualEpilogText(const generationContext& ctx) const;
+	string getActualPrologText(const generationContext& ctx) const;
+	string getActualEpilogText(const generationContext& ctx) const;
 
 	/** Return the boundary which separates the parts when the body is
 	  * generated: the one of the Content-Type field, if specified, or the

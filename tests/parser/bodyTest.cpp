@@ -39,6 +39,7 @@ VMIME_TEST_SUITE_BEGIN(bodyTest)
 		VMIME_TEST(testGetGeneratedSize_Multipart)
 		VMIME_TEST(testGenerate_Binary)
 		VMIME_TEST(testGenerate_ParsedWithLF)
+		VMIME_TEST(testGenerate_MultipartTextLineEndings)
 		VMIME_TEST(testGenerate_IdentityEncodings)
 	VMIME_TEST_LIST_END
 
@@ -361,6 +362,53 @@ VMIME_TEST_SUITE_BEGIN(bodyTest)
 
 		VASSERT("Text", generated.find("\r\n\r\nLine 1\r\nLine 2\r\n--b") != vmime::string::npos);
 		VASSERT("Base64", generated.find("\r\n\r\nQUJD\r\nREVG\r\n--b") != vmime::string::npos);
+	}
+
+	// The lines of the preamble and epilogue of a multipart body end with
+	// CRLF, whatever the convention used by the text, as CR and LF must only
+	// occur together (RFC 5322, section 2.3, and RFC 5321, section 2.3.8);
+	// each line is folded separately
+	void testGenerate_MultipartTextLineEndings() {
+
+		vmime::generationContext ctx(vmime::generationContext::getDefaultContext());
+		ctx.setEpilogText("");
+
+		vmime::message msg;
+		msg.getHeader()->ContentType()->setValue(vmime::mediaType("multipart", "mixed"));
+		vmime::dynamicCast <vmime::contentTypeField>(msg.getHeader()->ContentType())->setBoundary("b");
+		msg.getBody()->appendPart(vmime::make_shared <vmime::bodyPart>());
+
+		// Text of the body
+		msg.getBody()->setPrologText("Line 1\nLine 2\rLine 3\r\nLine 4");
+		msg.getBody()->setEpilogText("End 1\nEnd 2");
+
+		const vmime::string expected1 =
+			"Line 1\r\nLine 2\r\nLine 3\r\nLine 4\r\n"
+			"--b\r\n\r\n\r\n--b--\r\n"
+			"End 1\r\nEnd 2\r\n";
+
+		VASSERT_EQ("1.1", expected1, generateWith(*msg.getBody(), ctx));
+		VASSERT_EQ("1.2", expected1.length(), msg.getBody()->getGeneratedSize(ctx));
+
+		// Text of the generation context, with a line longer than the maximum
+		// line length, which is folded as if it were alone
+		msg.getBody()->setPrologText("");
+		msg.getBody()->setEpilogText("");
+
+		ctx.setPrologText(
+			"Short line.\n"
+			"This is a multi-part message in MIME format. Your mail reader "
+			"does not understand MIME message format."
+		);
+
+		const vmime::string expected2 =
+			"Short line.\r\n"
+			"This is a multi-part message in MIME format. Your mail reader does not\r\n"
+			"understand MIME message format.\r\n"
+			"--b\r\n\r\n\r\n--b--\r\n";
+
+		VASSERT_EQ("2.1", expected2, generateWith(*msg.getBody(), ctx));
+		VASSERT_EQ("2.2", expected2.length(), msg.getBody()->getGeneratedSize(ctx));
 	}
 
 	// Contents encoded with an identity encoding, generated with another one
