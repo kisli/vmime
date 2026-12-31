@@ -716,6 +716,19 @@ bool body::isValidBoundary(const string& boundary) {
 }
 
 
+bool body::isValidPrologEpilogText(const string& text) {
+
+	for (const char c : text) {
+
+		if (c == '\0' || !parserHelpers::isAscii(c)) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+
 //
 // Quick-access functions
 //
@@ -897,6 +910,10 @@ const string& body::getPrologText() const {
 
 void body::setPrologText(const string& prologText) {
 
+	if (!isValidPrologEpilogText(prologText)) {
+		throw exceptions::invalid_argument();
+	}
+
 	m_prologText = prologText;
 }
 
@@ -908,6 +925,10 @@ const string& body::getEpilogText() const {
 
 
 void body::setEpilogText(const string& epilogText) {
+
+	if (!isValidPrologEpilogText(epilogText)) {
+		throw exceptions::invalid_argument();
+	}
 
 	m_epilogText = epilogText;
 }

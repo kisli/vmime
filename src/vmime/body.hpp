@@ -163,6 +163,8 @@ public:
 	  * end with CRLF when the body is generated.
 	  *
 	  * @param prologText new prolog text
+	  * @throw exceptions::invalid_argument if the text is not US-ASCII
+	  * text (see isValidPrologEpilogText())
 	  */
 	void setPrologText(const string& prologText);
 
@@ -177,6 +179,8 @@ public:
 	  * end with CRLF when the body is generated.
 	  *
 	  * @param epilogText new epilog text
+	  * @throw exceptions::invalid_argument if the text is not US-ASCII
+	  * text (see isValidPrologEpilogText())
 	  */
 	void setEpilogText(const string& epilogText);
 
@@ -298,6 +302,16 @@ public:
 	  * @return true if the boundary string is valid, false otherwise
 	  */
 	static bool isValidBoundary(const string& boundary);
+
+	/** Test whether a text can be used as the prolog or epilog text of a
+	  * multipart body: it must be US-ASCII text, without NUL characters
+	  * (RFC 2046, section 5.1.1, and RFC 5322, section 3.5). Its lines may
+	  * end with CRLF, LF or CR.
+	  *
+	  * @param text text to test
+	  * @return true if the text is valid, false otherwise
+	  */
+	static bool isValidPrologEpilogText(const string& text);
 
 	shared_ptr <component> clone() const;
 	void copyFrom(const component& other);
