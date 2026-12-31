@@ -71,6 +71,7 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 		VMIME_TEST(testParseMissingLastBoundary)
 		VMIME_TEST(testPrologEpilog)
 		VMIME_TEST(testPrologEncoding)
+		VMIME_TEST(testPrologEpilogKeptAsIs)
 		VMIME_TEST(testSuccessiveBoundaries)
 		VMIME_TEST(testTransportPaddingInBoundary)
 		VMIME_TEST(testGenerate7bit)
@@ -343,8 +344,54 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 		}
 
 		VASSERT_EQ("prolog", "This is a multi-part message in MIME format. Your mail reader"
-					   " does not understand MIME message format.", msg->getBody()->getPrologText());
+					   " does not\r\nunderstand MIME message format.", msg->getBody()->getPrologText());
 		VASSERT_EQ("epilog", "Epilog text", msg->getBody()->getEpilogText());
+	}
+
+	// The preamble and epilogue are not header fields: they are kept as is,
+	// neither unfolded nor decoded (RFC 2046, section 5.1.1), and generated
+	// again identically
+	void testPrologEpilogKeptAsIs() {
+
+		const vmime::string body =
+			"Line 1 =?utf-8?q?caf=C3=A9?=\r\n"
+			"  Line 2\r\n"
+			"--b\r\n"
+			"Content-Type: text/plain\r\n"
+			"\r\n"
+			"Part1\r\n"
+			"--b--\r\n"
+			"End 1\r\n"
+			"\r\n"
+			"End 2\r\n";
+
+		vmime::bodyPart part;
+		part.parse("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" + body);
+
+		VASSERT_EQ("1.1", "Line 1 =?utf-8?q?caf=C3=A9?=\r\n  Line 2", part.getBody()->getPrologText());
+		VASSERT_EQ("1.2", "End 1\r\n\r\nEnd 2", part.getBody()->getEpilogText());
+		VASSERT_EQ("1.3", body, part.getBody()->generate());
+
+		// Message stored with LF only
+		vmime::bodyPart part2;
+		part2.parse(
+			"Content-Type: multipart/mixed; boundary=\"b\"\n"
+			"\n"
+			"Line 1\nLine 2\n"
+			"--b\n"
+			"\n"
+			"Part1\n"
+			"--b--\n"
+			"End 1\nEnd 2\n"
+		);
+
+		VASSERT_EQ("2.1", "Line 1\nLine 2", part2.getBody()->getPrologText());
+		VASSERT_EQ("2.2", "End 1\nEnd 2", part2.getBody()->getEpilogText());
+		VASSERT_EQ(
+			"2.3",
+			"Line 1\r\nLine 2\r\n--b\r\n\r\nPart1\r\n--b--\r\nEnd 1\r\nEnd 2\r\n",
+			part2.getBody()->generate()
+		);
 	}
 
 	void testSuccessiveBoundaries() {

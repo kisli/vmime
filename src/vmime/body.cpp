@@ -28,6 +28,7 @@
 #include "vmime/text.hpp"
 
 #include "vmime/utility/random.hpp"
+#include "vmime/utility/stringUtils.hpp"
 
 #include "vmime/utility/seekableInputStreamRegionAdapter.hpp"
 #include "vmime/utility/filteredStream.hpp"
@@ -302,15 +303,11 @@ void body::parseImpl(
 
 			if (index == 0) {
 
+				// The preamble is kept as is: it is not a header field, so it
+				// is neither unfolded nor decoded (RFC 2046, section 5.1.1)
 				if (partEnd > partStart) {
-
-					vmime::text text;
-					text.parse(ctx, parser, partStart, partEnd);
-
-					m_prologText = text.getWholeBuffer();
-
+					m_prologText = parser->extract(partStart, partEnd);
 				} else {
-
 					m_prologText = "";
 				}
 
@@ -355,13 +352,18 @@ void body::parseImpl(
 
 			m_parts.push_back(part);
 
-		// Treat remaining text as epilog
+		// Treat remaining text as epilog, kept as is like the preamble, except
+		// for its last line break, as one is written after it when the body
+		// is generated
 		} else if (partStart < end) {
 
-			vmime::text text;
-			text.parse(ctx, parser, partStart, end);
+			m_epilogText = parser->extract(partStart, end);
 
-			m_epilogText = text.getWholeBuffer();
+			if (utility::stringUtils::endsWith(m_epilogText, "\r\n")) {
+				m_epilogText.erase(m_epilogText.length() - 2);
+			} else if (utility::stringUtils::endsWith(m_epilogText, "\n")) {
+				m_epilogText.erase(m_epilogText.length() - 1);
+			}
 		}
 
 	// Treat the contents as 'simple' data

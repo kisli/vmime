@@ -152,7 +152,8 @@ public:
 	  */
 	std::vector <shared_ptr <bodyPart> > getPartList();
 
-	/** Return the prolog text.
+	/** Return the prolog text. For a parsed body, it is the preamble as
+	  * found in the message, with its line breaks.
 	  *
 	  * @return prolog text
 	  */
@@ -165,7 +166,8 @@ public:
 	  */
 	void setPrologText(const string& prologText);
 
-	/** Return the epilog text.
+	/** Return the epilog text. For a parsed body, it is the epilogue as
+	  * found in the message, with its line breaks, except the last one.
 	  *
 	  * @return epilog text
 	  */

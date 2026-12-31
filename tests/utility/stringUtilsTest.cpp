@@ -39,6 +39,7 @@ VMIME_TEST_SUITE_BEGIN(stringUtilsTest)
 		VMIME_TEST(testToLower)
 
 		VMIME_TEST(testTrim)
+		VMIME_TEST(testEndsWith)
 
 		VMIME_TEST(testCountASCIIChars)
 
@@ -147,6 +148,19 @@ VMIME_TEST_SUITE_BEGIN(stringUtilsTest)
 		VASSERT_EQ("11", "foo", stringUtils::trim(" foo\t\t"));
 		VASSERT_EQ("12", "foo", stringUtils::trim("\tfoo \r \t"));
 		VASSERT_EQ("13", "foo", stringUtils::trim("\r \tfoo \n\t"));
+	}
+
+	void testEndsWith() {
+
+		VASSERT_EQ("1", true, stringUtils::endsWith("foo\r\n", "\r\n"));
+		VASSERT_EQ("2", true, stringUtils::endsWith("foo", "foo"));
+		VASSERT_EQ("3", true, stringUtils::endsWith("foo", ""));
+		VASSERT_EQ("4", true, stringUtils::endsWith("", ""));
+
+		VASSERT_EQ("5", false, stringUtils::endsWith("foo\n", "\r\n"));
+		VASSERT_EQ("6", false, stringUtils::endsWith("oo", "foo"));
+		VASSERT_EQ("7", false, stringUtils::endsWith("", "\n"));
+		VASSERT_EQ("8", false, stringUtils::endsWith("foo\r\nbar", "\r\n"));
 	}
 
 	void testCountASCIIChars() {

@@ -143,6 +143,13 @@ string stringUtils::trim(const string& str) {
 }
 
 
+bool stringUtils::endsWith(const string& str, const string& suffix) {
+
+	return str.length() >= suffix.length() &&
+		str.compare(str.length() - suffix.length(), suffix.length(), suffix) == 0;
+}
+
+
 size_t stringUtils::countASCIIchars(
 	const string::const_iterator begin,
 	const string::const_iterator end
