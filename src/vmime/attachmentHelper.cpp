@@ -96,7 +96,7 @@ bool attachmentHelper::isAttachment(
 
 		type = *ctf->getValue <mediaType>();
 
-		if (ctf->hasParameter("name")) {
+		if (ctf->findNonEmptyParameter("name")) {
 			hasContentTypeName = true;
 		}
 
@@ -164,7 +164,7 @@ word attachmentHelper::getAttachmentName(const header& hdr) {
 
 		if (ctf) {
 
-			shared_ptr <const parameter> prm = ctf->findParameter("name");
+			shared_ptr <const parameter> prm = ctf->findNonEmptyParameter("name");
 
 			if (prm) {
 				name = prm->getValue();

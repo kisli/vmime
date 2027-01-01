@@ -112,7 +112,10 @@ void defaultAttachment::generatePart(const shared_ptr <bodyPart>& part) const {
 	if (!m_desc.isEmpty()) part->getHeader()->ContentDescription()->setValue(m_desc);
 	part->getHeader()->ContentTransferEncoding()->setValue(m_encoding);
 	part->getHeader()->ContentDisposition()->setValue(contentDisposition(contentDispositionTypes::ATTACHMENT));
-	dynamicCast <contentDispositionField>(part->getHeader()->ContentDisposition())->setFilename(m_name);
+
+	if (!m_name.isEmpty()) {
+		dynamicCast <contentDispositionField>(part->getHeader()->ContentDisposition())->setFilename(m_name);
+	}
 
 	// Set contents
 	part->getBody()->setContents(m_data);

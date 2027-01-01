@@ -286,6 +286,7 @@ void parameterizedHeaderField::parseImpl(
 
 				// Extract the value
 				string value;
+				bool quotedString = false;
 
 				// -- this is a quoted-string
 				if (*p == '"') {
@@ -345,6 +346,7 @@ void parameterizedHeaderField::parseImpl(
 					}
 
 					value = ss.str();
+					quotedString = stop;
 
 				// -- the value is a simple token
 				} else {
@@ -367,8 +369,9 @@ void parameterizedHeaderField::parseImpl(
 					);
 				}
 
-				// Don't allow ill-formed parameters
-				if (attrStart != attrEnd && value.length()) {
+				// Don't allow ill-formed parameters: a token cannot be empty, but
+				// a quoted-string can (RFC 2045, section 5.1)
+				if (attrStart != attrEnd && (!value.empty() || quotedString)) {
 
 					addParameterSection(
 						params,
@@ -422,8 +425,9 @@ void parameterizedHeaderField::parseParameters(
 
 	for (const auto& param : params) {
 
-		// Don't allow ill-formed parameters
-		if (!param.first.empty() && !param.second.empty()) {
+		// Don't allow parameters without a name, but keep an empty value,
+		// which is a valid string in the body structure (RFC 9051, section 9)
+		if (!param.first.empty()) {
 			addParameterSection(infos, param.first, param.second, 0, 0);
 		}
 	}
@@ -542,6 +546,18 @@ shared_ptr <parameter> parameterizedHeaderField::findParameter(const string& par
 
 	// Else, return a reference to the existing parameter
 	return *pos;
+}
+
+
+shared_ptr <parameter> parameterizedHeaderField::findNonEmptyParameter(const string& paramName) const {
+
+	shared_ptr <parameter> param = findParameter(paramName);
+
+	if (param && param->getValue().isEmpty()) {
+		return null;
+	}
+
+	return param;
 }
 
 

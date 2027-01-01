@@ -50,7 +50,8 @@ public:
 
 	/** Test whether the "creation-date" parameter is set.
 	  *
-	  * @return true if the "creation-date" parameter is set, or false otherwise
+	  * @return true if the "creation-date" parameter is set to a non-empty
+	  * value, or false otherwise
 	  */
 	bool hasCreationDate() const;
 
@@ -68,7 +69,8 @@ public:
 
 	/** Test whether the "modification-date" parameter is set.
 	  *
-	  * @return true if the "modification-date" parameter is set, or false otherwise
+	  * @return true if the "modification-date" parameter is set to a non-empty
+	  * value, or false otherwise
 	  */
 	bool hasModificationDate() const;
 
@@ -86,7 +88,8 @@ public:
 
 	/** Test whether the "read-date" parameter is set.
 	  *
-	  * @return true if the "read-date" parameter is set, or false otherwise
+	  * @return true if the "read-date" parameter is set to a non-empty
+	  * value, or false otherwise
 	  */
 	bool hasReadDate() const;
 
@@ -104,7 +107,8 @@ public:
 
 	/** Test whether the "filename" parameter is set.
 	  *
-	  * @return true if the "filename" parameter is set, or false otherwise
+	  * @return true if the "filename" parameter is set to a non-empty
+	  * value, or false otherwise
 	  */
 	bool hasFilename() const;
 
@@ -122,7 +126,8 @@ public:
 
 	/** Test whether the "size" parameter is set.
 	  *
-	  * @return true if the "size" parameter is set, or false otherwise
+	  * @return true if the "size" parameter is set to a non-empty
+	  * value, or false otherwise
 	  */
 	bool hasSize() const;
 

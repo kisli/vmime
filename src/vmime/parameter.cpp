@@ -444,7 +444,11 @@ void parameter::generateImpl(
 		pos = NEW_LINE_SEQUENCE_LENGTH;
 	}
 
-	bool needQuoting = false;
+	// A token cannot be empty: an empty value is a quoted-string (RFC 2045,
+	// section 5.1), and it is never encoded, as there is nothing to encode
+	const bool emptyValue = value.empty();
+
+	bool needQuoting = emptyValue;
 	bool needQuotedPrintable = false;
 	size_t valueLength = 0;
 
@@ -498,6 +502,7 @@ void parameter::generateImpl(
 	// express et.al. will understand the real filename (this is non-standard,
 	// RFC 2047 section 5), else fold it at white-space
 	const bool wordValue =
+		!emptyValue &&
 		(needQuotedPrintable || cutValue || !m_value->getLanguage().empty()) &&
 		genMode != generationContext::PARAMETER_VALUE_NO_ENCODING;
 
@@ -523,7 +528,7 @@ void parameter::generateImpl(
 	}
 
 	// Values which are encoded as a whole are only sent in an extended parameter
-	const bool encodeAllBytes = needsRFC2231EncodingOfAllBytes(m_value->getCharset());
+	const bool encodeAllBytes = !emptyValue && needsRFC2231EncodingOfAllBytes(m_value->getCharset());
 	bool extended = encodeAllBytes;
 
 	if (wordValue) {

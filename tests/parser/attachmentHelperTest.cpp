@@ -23,6 +23,8 @@
 
 #include "tests/testUtils.hpp"
 
+#include "vmime/contentDispositionField.hpp"
+
 
 VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 
@@ -30,6 +32,7 @@ VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 		VMIME_TEST(testAddAttachment1)
 		VMIME_TEST(testAddAttachment2)
 		VMIME_TEST(testAddAttachment3)
+		VMIME_TEST(testAddAttachmentWithoutName)
 		VMIME_TEST(testAddAttachmentUUEncoded)
 		VMIME_TEST(testIsBodyPartAnAttachment1)
 		VMIME_TEST(testIsBodyPartAnAttachment2)
@@ -165,6 +168,43 @@ VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 		VASSERT_EQ("2", "Message body", extractBodyContents(msg->getBody()->getPartAt(0)));
 	}
 
+	// An attachment without a name has no "filename" parameter, rather than
+	// an empty one
+	void testAddAttachmentWithoutName() {
+
+		const vmime::word names[] = { vmime::word(""), vmime::word("photo.jpg") };
+
+		for (const vmime::word& name : names) {
+
+			vmime::shared_ptr <vmime::message> msg = vmime::make_shared <vmime::message>();
+			msg->parse("Content-Type: text/plain\r\n\r\nThe text\r\n");
+
+			vmime::attachmentHelper::addAttachment(
+				msg,
+				vmime::make_shared <vmime::defaultAttachment>(
+					vmime::make_shared <vmime::stringContentHandler>("test"),
+					vmime::mediaType("image/jpeg"),
+					vmime::NULL_TEXT,
+					name
+				)
+			);
+
+			vmime::shared_ptr <const vmime::contentDispositionField> cdf =
+				msg->getBody()->getPartAt(1)->getHeader()->findField <vmime::contentDispositionField>(
+					vmime::fields::CONTENT_DISPOSITION
+				);
+
+			VASSERT(name.getBuffer(), cdf != nullptr);
+
+			if (name.isEmpty()) {
+				VASSERT_FALSE("no name", cdf->hasFilename());
+				VASSERT_EQ("no name", "Content-Disposition: attachment", cdf->generate());
+			} else {
+				VASSERT_EQ(name.getBuffer(), "Content-Disposition: attachment; filename=photo.jpg", cdf->generate());
+			}
+		}
+	}
+
 	// An attachment encoded with UUEncode, which is not a MIME encoding
 	// (RFC 2045, section 6.1), is re-encoded when added to a message
 	void testAddAttachmentUUEncoded() {
@@ -278,6 +318,24 @@ VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 		p->parse(data);
 
 		VASSERT_EQ("2", false, vmime::attachmentHelper::isBodyPartAnAttachment(p));
+
+		// A "name" parameter on Content-Type makes it an attachment (RFC 1341),
+		// but not an empty one
+		data = "Content-Type: application/octet-stream; name=\"bar.bin\"\r\n"
+			"Content-Id: <bar@vmime.org>\r\n"
+			"\r\nFoo\r\n";
+
+		p->parse(data);
+
+		VASSERT_EQ("3", true, vmime::attachmentHelper::isBodyPartAnAttachment(p));
+
+		data = "Content-Type: application/octet-stream; name=\"\"\r\n"
+			"Content-Id: <bar@vmime.org>\r\n"
+			"\r\nFoo\r\n";
+
+		p->parse(data);
+
+		VASSERT_EQ("4", false, vmime::attachmentHelper::isBodyPartAnAttachment(p));
 	}
 
 	// Header only, for the root part or not
@@ -335,6 +393,14 @@ VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 		);
 
 		VASSERT_EQ("2", "type.pdf", vmime::attachmentHelper::getAttachmentName(hdr).getBuffer());
+
+		// An empty "filename" parameter is ignored
+		hdr.parse(
+			"Content-Type: application/pdf; name=\"type.pdf\"\r\n"
+			"Content-Disposition: attachment; filename=\"\"\r\n"
+		);
+
+		VASSERT_EQ("2b", "type.pdf", vmime::attachmentHelper::getAttachmentName(hdr).getBuffer());
 
 		// No name
 		hdr.parse("Content-Type: application/pdf\r\n");

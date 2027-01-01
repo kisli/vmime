@@ -23,14 +23,20 @@
 
 #include "tests/testUtils.hpp"
 
+#include "vmime/contentDispositionField.hpp"
+#include "vmime/contentTypeField.hpp"
+
 
 VMIME_TEST_SUITE_BEGIN(parameterTest)
 
 	VMIME_TEST_LIST_BEGIN
 		VMIME_TEST(testParse)
+		VMIME_TEST(testParseEmptyValue)
+		VMIME_TEST(testTypedAccessorsEmptyValue)
 		VMIME_TEST(testParseRFC2231)
 		VMIME_TEST(testParseRFC2231Sections)
 		VMIME_TEST(testGenerate)
+		VMIME_TEST(testGenerateEmptyValue)
 		VMIME_TEST(testGetGeneratedSize)
 		VMIME_TEST(testGenerateRFC2231)
 		VMIME_TEST(testGetGeneratedSizeRFC2231)
@@ -195,6 +201,81 @@ VMIME_TEST_SUITE_BEGIN(parameterTest)
 		VASSERT_EQ("7.1", 1, p7.getParameterCount());
 		VASSERT_EQ("7.2", "param1", PARAM_NAME(p7, 0));
 		VASSERT_EQ("7.3", "this is a slash: \"\\\"", PARAM_VALUE(p7, 0));
+	}
+
+	// An empty value is well-formed as a quoted-string, but not as a token,
+	// which has at least one character (RFC 2045, section 5.1)
+	void testParseEmptyValue() {
+
+		// Quoted-string: kept, and generated again as is
+		parameterizedHeaderField p1;
+		p1.parse("X; param1=\"\"");
+
+		VASSERT_EQ("1.1", 1, p1.getParameterCount());
+		VASSERT_EQ("1.2", "param1", PARAM_NAME(p1, 0));
+		VASSERT_EQ("1.3", "", PARAM_BUFFER(p1, 0));
+		VASSERT_EQ("1.4", "F: X; param1=\"\"", p1.generate());
+
+		// Empty token: ignored
+		parameterizedHeaderField p2;
+		p2.parse("X; param1= ; param2=value2");
+
+		VASSERT_EQ("2.1", 1, p2.getParameterCount());
+		VASSERT_EQ("2.2", "param2", PARAM_NAME(p2, 0));
+		VASSERT_EQ("2.3", "value2", PARAM_BUFFER(p2, 0));
+
+		parameterizedHeaderField p3;
+		p3.parse("X; param1=");
+
+		VASSERT_EQ("3", 0, p3.getParameterCount());
+
+		// Quoted-string without its closing quote: ignored
+		parameterizedHeaderField p4;
+		p4.parse("X; param1=\"");
+
+		VASSERT_EQ("4", 0, p4.getParameterCount());
+
+		// Empty first section of a multi-section parameter (RFC 2231, section 3)
+		parameterizedHeaderField p5;
+		p5.parse("X; param1*0=\"\"; param1*1=value1");
+
+		VASSERT_EQ("5.1", 1, p5.getParameterCount());
+		VASSERT_EQ("5.2", "param1", PARAM_NAME(p5, 0));
+		VASSERT_EQ("5.3", "value1", PARAM_BUFFER(p5, 0));
+	}
+
+	// The typed accessors treat a parameter with an empty value as if it
+	// were absent
+	void testTypedAccessorsEmptyValue() {
+
+		vmime::header hdr;
+		hdr.parse(
+			"Content-Type: text/plain; charset=\"\"; boundary=\"\"; report-type=\"\"\r\n"
+			"Content-Disposition: attachment; filename=\"\"; size=\"\"; creation-date=\"\"; modification-date=\"\"; read-date=\"\"\r\n"
+		);
+
+		vmime::shared_ptr <const vmime::contentTypeField> ctf =
+			hdr.findField <vmime::contentTypeField>(vmime::fields::CONTENT_TYPE);
+
+		VASSERT_EQ("ct.count", 3, ctf->getParameterCount());
+		VASSERT("ct.charset", !ctf->hasCharset());
+		VASSERT_EQ("ct.charset.value", vmime::charset(), ctf->getCharset());
+		VASSERT("ct.boundary", !ctf->hasBoundary());
+		VASSERT_EQ("ct.boundary.value", "", ctf->getBoundary());
+		VASSERT("ct.report-type", !ctf->hasReportType());
+		VASSERT_EQ("ct.report-type.value", "", ctf->getReportType());
+
+		vmime::shared_ptr <const vmime::contentDispositionField> cdf =
+			hdr.findField <vmime::contentDispositionField>(vmime::fields::CONTENT_DISPOSITION);
+
+		VASSERT_EQ("cd.count", 5, cdf->getParameterCount());
+		VASSERT("cd.filename", !cdf->hasFilename());
+		VASSERT("cd.filename.value", cdf->getFilename().isEmpty());
+		VASSERT("cd.size", !cdf->hasSize());
+		VASSERT_EQ("cd.size.value", "", cdf->getSize());
+		VASSERT("cd.creation-date", !cdf->hasCreationDate());
+		VASSERT("cd.modification-date", !cdf->hasModificationDate());
+		VASSERT("cd.read-date", !cdf->hasReadDate());
 	}
 
 	void testParseRFC2231() {
@@ -364,6 +445,53 @@ VMIME_TEST_SUITE_BEGIN(parameterTest)
 		p2b.appendParameter(vmime::make_shared <vmime::parameter>("param1", "va\\lue\"1"));
 
 		VASSERT_EQ("2b", "F: X; param1=\"va\\\\lue\\\"1\"", p2b.generate());
+	}
+
+	// A token cannot be empty: an empty value is generated as a quoted-string
+	// (RFC 2045, section 5.1), whatever the mode, the charset and the language
+	void testGenerateEmptyValue() {
+
+		const vmime::generationContext::EncodedParameterValueModes modes[] = {
+			vmime::generationContext::PARAMETER_VALUE_NO_ENCODING,
+			vmime::generationContext::PARAMETER_VALUE_RFC2047_ONLY,
+			vmime::generationContext::PARAMETER_VALUE_RFC2231_ONLY,
+			vmime::generationContext::PARAMETER_VALUE_RFC2231_AND_RFC2047
+		};
+
+		for (const vmime::generationContext::EncodedParameterValueModes mode : modes) {
+
+			const std::string label = std::to_string(mode);
+
+			parameterizedHeaderField p1;
+			p1.appendParameter(vmime::make_shared <vmime::parameter>("param1", ""));
+
+			VASSERT_EQ(label + ".1", "F: X; param1=\"\"", p1.generate(mode));
+
+			// Charset whose values are encoded as a whole in an extended parameter
+			parameterizedHeaderField p2;
+			p2.appendParameter(
+				vmime::make_shared <vmime::parameter>(
+					"param1", vmime::word("", vmime::charset("iso-2022-jp"))
+				)
+			);
+
+			VASSERT_EQ(label + ".2", "F: X; param1=\"\"", p2.generate(mode));
+
+			// Value with a language
+			parameterizedHeaderField p3;
+			p3.appendParameter(
+				vmime::make_shared <vmime::parameter>(
+					"param1", vmime::word("", vmime::charset("utf-8"), "fr")
+				)
+			);
+
+			VASSERT_EQ(label + ".3", "F: X; param1=\"\"", p3.generate(mode));
+		}
+
+		const vmime::generationContext& ctx = vmime::generationContext::getDefaultContext();
+		vmime::parameter p4("param1", "");
+
+		VASSERT("4", p4.getGeneratedSize(ctx) >= generateParameter(p4, ctx).length());
 	}
 
 	void testGetGeneratedSize() {
@@ -1350,8 +1478,8 @@ VMIME_TEST_SUITE_BEGIN(parameterTest)
 		VASSERT_EQ("5.2", "\xc3\xa9t\xc3\xa9.pdf", PARAM_BUFFER(p5, 0));
 		VASSERT_EQ("5.3", vmime::charset(vmime::charsets::UTF_8), p5.getParameterAt(0)->getValue().getCharset());
 
-		// Ill-formed parameters are ignored, and the current parameters
-		// are replaced
+		// Parameters without a name are ignored, empty values are kept, and
+		// the current parameters are replaced
 		parameterizedHeaderField p6;
 		p6.parse("X; param1=value1");
 		p6.parseParameters(ctx, {
@@ -1360,9 +1488,11 @@ VMIME_TEST_SUITE_BEGIN(parameterTest)
 			{ "param4", "value4" },
 		});
 
-		VASSERT_EQ("6.1", 1, p6.getParameterCount());
-		VASSERT_EQ("6.2", "param4", PARAM_NAME(p6, 0));
-		VASSERT_EQ("6.3", "value4", PARAM_BUFFER(p6, 0));
+		VASSERT_EQ("6.1", 2, p6.getParameterCount());
+		VASSERT_EQ("6.2", "param3", PARAM_NAME(p6, 0));
+		VASSERT_EQ("6.3", "", PARAM_BUFFER(p6, 0));
+		VASSERT_EQ("6.4", "param4", PARAM_NAME(p6, 1));
+		VASSERT_EQ("6.5", "value4", PARAM_BUFFER(p6, 1));
 
 		// 8-bit value which is not UTF-8: in the fallback charset
 		vmime::parsingContext ctx7;

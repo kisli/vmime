@@ -67,6 +67,7 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 		VMIME_TEST(testParseGuessBoundaryWithTransportPadding)
 		VMIME_TEST(testParseGuessBoundaryLongTransportPadding)
 		VMIME_TEST(testParseGuessBoundaryAtEnd)
+		VMIME_TEST(testParseGuessBoundaryEmptyParameter)
 		VMIME_TEST(testCopyGuessedBoundary)
 		VMIME_TEST(testParseMissingLastBoundary)
 		VMIME_TEST(testPrologEpilog)
@@ -531,6 +532,26 @@ VMIME_TEST_SUITE_BEGIN(bodyPartTest)
 
 		VASSERT_EQ("count", 1, p.getBody()->getPartCount());
 		VASSERT_NEQ("boundary", vmime::string::npos, p.generate().find("\r\n--A\r\n"));
+	}
+
+	// An empty "boundary" parameter is kept, but it is not a valid boundary
+	// (RFC 2046, section 5.1.1), so the parser guesses it
+	void testParseGuessBoundaryEmptyParameter() {
+
+		vmime::bodyPart p;
+		p.parse(
+			"Content-Type: multipart/mixed; boundary=\"\"\r\n"
+			"\r\n"
+			"--UNKNOWN-BOUNDARY\r\nContent-Type: text/plain\r\n\r\nBODY1\r\n"
+			"--UNKNOWN-BOUNDARY\r\nContent-Type: text/plain\r\n\r\nBODY2\r\n"
+			"--UNKNOWN-BOUNDARY--\r\n"
+		);
+
+		VASSERT_EQ("count", 2, p.getBody()->getPartCount());
+		VASSERT_EQ("part1-body", "BODY1", extractContents(p.getBody()->getPartAt(0)->getBody()->getContents()));
+		VASSERT_EQ("part2-body", "BODY2", extractContents(p.getBody()->getPartAt(1)->getBody()->getContents()));
+
+		VASSERT_NEQ("boundary", vmime::string::npos, p.generate().find("\r\n--UNKNOWN-BOUNDARY\r\n"));
 	}
 
 	// A copy of a body generates the same data, with the boundary which was

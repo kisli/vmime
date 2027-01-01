@@ -41,13 +41,13 @@ contentTypeField::contentTypeField(contentTypeField&)
 
 bool contentTypeField::hasBoundary() const {
 
-	return hasParameter("boundary");
+	return findNonEmptyParameter("boundary") != nullptr;
 }
 
 
 string contentTypeField::getBoundary() const {
 
-	shared_ptr <parameter> param = findParameter("boundary");
+	shared_ptr <parameter> param = findNonEmptyParameter("boundary");
 
 	if (param) {
 		return param->getValue().getBuffer();
@@ -65,13 +65,13 @@ void contentTypeField::setBoundary(const string& boundary) {
 
 bool contentTypeField::hasCharset() const {
 
-	return hasParameter("charset");
+	return findNonEmptyParameter("charset") != nullptr;
 }
 
 
 charset contentTypeField::getCharset() const {
 
-	shared_ptr <parameter> param = findParameter("charset");
+	shared_ptr <parameter> param = findNonEmptyParameter("charset");
 
 	if (param) {
 		return param->getValueAs <charset>();
@@ -89,13 +89,13 @@ void contentTypeField::setCharset(const charset& ch) {
 
 bool contentTypeField::hasReportType() const {
 
-	return hasParameter("report-type");
+	return findNonEmptyParameter("report-type") != nullptr;
 }
 
 
 string contentTypeField::getReportType() const {
 
-	shared_ptr <parameter> param = findParameter("report-type");
+	shared_ptr <parameter> param = findNonEmptyParameter("report-type");
 
 	if (param) {
 		return param->getValue().getBuffer();

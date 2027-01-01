@@ -72,6 +72,19 @@ public:
 	  */
 	shared_ptr <parameter> findParameter(const string& paramName) const;
 
+	/** Find the first parameter that matches the specified name, if its value
+	  * is not empty. Parameter name is case-insensitive.
+	  *
+	  * An empty value is well-formed (RFC 2045, section 5.1), but it carries
+	  * no information: the typed accessors, such as contentTypeField::hasBoundary(),
+	  * treat such a parameter as if it were absent.
+	  *
+	  * @param paramName parameter name
+	  * @return first parameter with the specified name, or NULL if no
+	  * parameter with this name exists or if its value is empty
+	  */
+	shared_ptr <parameter> findNonEmptyParameter(const string& paramName) const;
+
 	/** Find the first parameter that matches the specified name.
 	  * Parameter name is case-insensitive.
 	  * If no parameter is found, one will be created and inserted into
