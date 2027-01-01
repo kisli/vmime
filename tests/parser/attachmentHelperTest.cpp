@@ -23,6 +23,8 @@
 
 #include "tests/testUtils.hpp"
 
+#include "vmime/contentDispositionField.hpp"
+
 
 VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 
@@ -30,6 +32,7 @@ VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 		VMIME_TEST(testAddAttachment1)
 		VMIME_TEST(testAddAttachment2)
 		VMIME_TEST(testAddAttachment3)
+		VMIME_TEST(testAddAttachmentWithoutName)
 		VMIME_TEST(testAddAttachmentUUEncoded)
 		VMIME_TEST(testIsBodyPartAnAttachment1)
 		VMIME_TEST(testIsBodyPartAnAttachment2)
@@ -163,6 +166,43 @@ VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 
 		VASSERT_EQ("1", "multipart/mixed[text/plain,image/jpeg]", getStructure(msg));
 		VASSERT_EQ("2", "Message body", extractBodyContents(msg->getBody()->getPartAt(0)));
+	}
+
+	// An attachment without a name has no "filename" parameter, rather than
+	// an empty one
+	void testAddAttachmentWithoutName() {
+
+		const vmime::word names[] = { vmime::word(""), vmime::word("photo.jpg") };
+
+		for (const vmime::word& name : names) {
+
+			vmime::shared_ptr <vmime::message> msg = vmime::make_shared <vmime::message>();
+			msg->parse("Content-Type: text/plain\r\n\r\nThe text\r\n");
+
+			vmime::attachmentHelper::addAttachment(
+				msg,
+				vmime::make_shared <vmime::defaultAttachment>(
+					vmime::make_shared <vmime::stringContentHandler>("test"),
+					vmime::mediaType("image/jpeg"),
+					vmime::NULL_TEXT,
+					name
+				)
+			);
+
+			vmime::shared_ptr <const vmime::contentDispositionField> cdf =
+				msg->getBody()->getPartAt(1)->getHeader()->findField <vmime::contentDispositionField>(
+					vmime::fields::CONTENT_DISPOSITION
+				);
+
+			VASSERT(name.getBuffer(), cdf != nullptr);
+
+			if (name.isEmpty()) {
+				VASSERT_FALSE("no name", cdf->hasFilename());
+				VASSERT_EQ("no name", "Content-Disposition: attachment", cdf->generate());
+			} else {
+				VASSERT_EQ(name.getBuffer(), "Content-Disposition: attachment; filename=photo.jpg", cdf->generate());
+			}
+		}
 	}
 
 	// An attachment encoded with UUEncode, which is not a MIME encoding
