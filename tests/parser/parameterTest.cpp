@@ -31,6 +31,7 @@ VMIME_TEST_SUITE_BEGIN(parameterTest)
 		VMIME_TEST(testParseRFC2231)
 		VMIME_TEST(testParseRFC2231Sections)
 		VMIME_TEST(testGenerate)
+		VMIME_TEST(testGenerateEmptyValue)
 		VMIME_TEST(testGetGeneratedSize)
 		VMIME_TEST(testGenerateRFC2231)
 		VMIME_TEST(testGetGeneratedSizeRFC2231)
@@ -364,6 +365,53 @@ VMIME_TEST_SUITE_BEGIN(parameterTest)
 		p2b.appendParameter(vmime::make_shared <vmime::parameter>("param1", "va\\lue\"1"));
 
 		VASSERT_EQ("2b", "F: X; param1=\"va\\\\lue\\\"1\"", p2b.generate());
+	}
+
+	// A token cannot be empty: an empty value is generated as a quoted-string
+	// (RFC 2045, section 5.1), whatever the mode, the charset and the language
+	void testGenerateEmptyValue() {
+
+		const vmime::generationContext::EncodedParameterValueModes modes[] = {
+			vmime::generationContext::PARAMETER_VALUE_NO_ENCODING,
+			vmime::generationContext::PARAMETER_VALUE_RFC2047_ONLY,
+			vmime::generationContext::PARAMETER_VALUE_RFC2231_ONLY,
+			vmime::generationContext::PARAMETER_VALUE_RFC2231_AND_RFC2047
+		};
+
+		for (const vmime::generationContext::EncodedParameterValueModes mode : modes) {
+
+			const std::string label = std::to_string(mode);
+
+			parameterizedHeaderField p1;
+			p1.appendParameter(vmime::make_shared <vmime::parameter>("param1", ""));
+
+			VASSERT_EQ(label + ".1", "F: X; param1=\"\"", p1.generate(mode));
+
+			// Charset whose values are encoded as a whole in an extended parameter
+			parameterizedHeaderField p2;
+			p2.appendParameter(
+				vmime::make_shared <vmime::parameter>(
+					"param1", vmime::word("", vmime::charset("iso-2022-jp"))
+				)
+			);
+
+			VASSERT_EQ(label + ".2", "F: X; param1=\"\"", p2.generate(mode));
+
+			// Value with a language
+			parameterizedHeaderField p3;
+			p3.appendParameter(
+				vmime::make_shared <vmime::parameter>(
+					"param1", vmime::word("", vmime::charset("utf-8"), "fr")
+				)
+			);
+
+			VASSERT_EQ(label + ".3", "F: X; param1=\"\"", p3.generate(mode));
+		}
+
+		const vmime::generationContext& ctx = vmime::generationContext::getDefaultContext();
+		vmime::parameter p4("param1", "");
+
+		VASSERT("4", p4.getGeneratedSize(ctx) >= generateParameter(p4, ctx).length());
 	}
 
 	void testGetGeneratedSize() {
