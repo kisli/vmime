@@ -37,6 +37,8 @@ VMIME_TEST_SUITE_BEGIN(IMAPParserTest)
 		VMIME_TEST(testFETCHBodyStructure_NIL_body_fld_param_value)
 		VMIME_TEST(testFETCHBodyStructure_empty_body_fld_param_instead_of_NIL)
 		VMIME_TEST(testFETCHResponse_empty_msg_att)
+		VMIME_TEST(testFETCHBodyStructure_nestingDepth)
+		VMIME_TEST(testFETCHBodyStructure_bodyExtensionNestingDepth)
 		VMIME_TEST(testPipelining)
 		VMIME_TEST(testStarFlagWithoutBackslash)
 		VMIME_TEST(testUnquotedMailboxName)
@@ -280,6 +282,93 @@ VMIME_TEST_SUITE_BEGIN(IMAPParserTest)
 
 			VASSERT_THROW("parse", parser->readResponse(*tag), vmime::exceptions::invalid_response);
 		}
+	}
+
+	// Each level of a body structure is parsed recursively: a server must
+	// not be able to exhaust the stack with deeply nested parentheses
+	void testFETCHBodyStructure_nestingDepth() {
+
+		// A text part, wrapped into multipart parts up to the given depth
+		auto bodyStructure = [](const size_t depth) {
+
+			std::string str = "(\"text\" \"plain\" NIL NIL NIL \"7bit\" 0 0)";
+
+			for (size_t i = 1 ; i < depth ; ++i) {
+				str = "(" + str + " \"mixed\")";
+			}
+
+			return str;
+		};
+
+		auto socket = vmime::make_shared <testSocket>();
+		auto parser = vmime::make_shared <vmime::net::imap::IMAPParser>();
+		auto tag = vmime::make_shared <vmime::net::imap::IMAPTag>();
+
+		parser->setSocket(socket);
+		parser->setTimeoutHandler(vmime::make_shared <testTimeoutHandler>());
+
+		socket->localSend("* 1 FETCH (BODYSTRUCTURE " + std::string(100000, '(') + "\r\n");
+		VASSERT_THROW("unbalanced", parser->readResponse(*tag), vmime::exceptions::invalid_response);
+
+		socket->localSend("* 1 FETCH (BODYSTRUCTURE " + bodyStructure(101) + ")\r\n");
+		VASSERT_THROW("101 levels", parser->readResponse(*tag), vmime::exceptions::invalid_response);
+
+		// Also checks that the depth is back to 0 after a failure
+		socket->localSend("* 1 FETCH (BODYSTRUCTURE " + bodyStructure(100) + ")\r\n");
+		socket->localSend("a001 OK FETCH complete\r\n");
+
+		std::unique_ptr <vmime::net::imap::IMAPParser::response> resp;
+		VASSERT_NO_THROW("100 levels", resp.reset(parser->readResponse(*tag)));
+
+		const auto* body = resp->continue_req_or_response_data[0]->
+			response_data->message_data->msg_att->items[0]->body.get();
+		size_t depth = 1;
+
+		while (body->body_type_mpart) {
+			body = body->body_type_mpart->list[0].get();
+			++depth;
+		}
+
+		VASSERT_EQ("depth", 100, depth);
+		VASSERT("text part", body->body_type_1part->body_type_text);
+	}
+
+	// Same for the lists of body extensions, which can be nested too
+	void testFETCHBodyStructure_bodyExtensionNestingDepth() {
+
+		auto response = [](const std::string& extension) {
+
+			return "* 1 FETCH (BODYSTRUCTURE (\"text\" \"plain\" NIL NIL NIL \"7bit\" 0 0 "
+				"NIL NIL NIL " + extension + "))\r\n";
+		};
+
+		auto socket = vmime::make_shared <testSocket>();
+		auto parser = vmime::make_shared <vmime::net::imap::IMAPParser>();
+		auto tag = vmime::make_shared <vmime::net::imap::IMAPTag>();
+
+		parser->setSocket(socket);
+		parser->setTimeoutHandler(vmime::make_shared <testTimeoutHandler>());
+
+		socket->localSend(response(std::string(100000, '(')));
+		VASSERT_THROW("unbalanced", parser->readResponse(*tag), vmime::exceptions::invalid_response);
+
+		socket->localSend(response(std::string(50, '(') + "\"x\"" + std::string(50, ')')));
+		socket->localSend("a001 OK FETCH complete\r\n");
+
+		std::unique_ptr <vmime::net::imap::IMAPParser::response> resp;
+		VASSERT_NO_THROW("50 levels", resp.reset(parser->readResponse(*tag)));
+
+		const auto* ext = resp->continue_req_or_response_data[0]->response_data->message_data->
+			msg_att->items[0]->body->body_type_1part->body_ext_1part->body_extensions[0].get();
+		size_t depth = 0;
+
+		while (!ext->body_extensions.empty()) {
+			ext = ext->body_extensions[0].get();
+			++depth;
+		}
+
+		VASSERT_EQ("depth", 50, depth);
+		VASSERT_EQ("value", "x", ext->nstring->value);
 	}
 
 	// Test pipelined and out-of-order replies

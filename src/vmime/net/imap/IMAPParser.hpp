@@ -268,7 +268,8 @@ public:
 	IMAPParser()
 		: m_progress(NULL),
 		  m_strict(false),
-		  m_literalHandler(NULL) {
+		  m_literalHandler(NULL),
+		  m_nestingDepth(0) {
 
 	}
 
@@ -2543,6 +2544,10 @@ public:
 
 			if (VIMAP_PARSER_TRY_CHECK(one_char <'('> )) {
 
+				// Nested lists recurse into this function
+				const nestingGuard guard(parser);
+				VIMAP_PARSER_FAIL_UNLESS(!guard.exceeded());
+
 				VIMAP_PARSER_GET_PUSHBACK(body_extension, body_extensions);
 
 				while (!VIMAP_PARSER_TRY_CHECK(one_char <')'> )) {
@@ -3565,6 +3570,10 @@ public:
 			size_t pos = *currentPos;
 
 			VIMAP_PARSER_CHECK(one_char <'('> );
+
+			// Nested body parts recurse into this function
+			const nestingGuard guard(parser);
+			VIMAP_PARSER_FAIL_UNLESS(!guard.exceeded());
 
 			if (!VIMAP_PARSER_TRY_GET(IMAPParser::body_type_mpart, body_type_mpart)) {
 				VIMAP_PARSER_GET(IMAPParser::body_type_1part, body_type_1part);
@@ -4978,6 +4987,44 @@ private:
 	literalHandler* m_literalHandler;
 
 	weak_ptr <timeoutHandler> m_timeoutHandler;
+
+	/** Maximum nesting depth of body structures and body extensions.
+	  * Each level is parsed recursively, so a server could exhaust the
+	  * stack with deeply nested parentheses.
+	  */
+	static constexpr size_t MAX_NESTING_DEPTH = 100;
+
+	/** Current nesting depth of body structures and body extensions.
+	  */
+	size_t m_nestingDepth;
+
+	/** Increments the nesting depth for the lifetime of the object,
+	  * including when parsing fails or an exception is thrown.
+	  */
+	class nestingGuard {
+
+	public:
+
+		explicit nestingGuard(IMAPParser& parser)
+			: m_parser(parser) {
+
+			++m_parser.m_nestingDepth;
+		}
+
+		~nestingGuard() {
+
+			--m_parser.m_nestingDepth;
+		}
+
+		bool exceeded() const {
+
+			return m_parser.m_nestingDepth > MAX_NESTING_DEPTH;
+		}
+
+	private:
+
+		IMAPParser& m_parser;
+	};
 
 
 	string m_buffer;
