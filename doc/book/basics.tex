@@ -443,15 +443,22 @@ vmime::shared_ptr <vmime::contentTypeField> field =
    header->getField <vmime::contentTypeField>(vmime::fields::CONTENT_TYPE);
 
 // 1. First solution: the "hard" way
-vmime::shared_ptr <vmime::parameter> prm = field->findParameter("charset");
-const charset ch1 = prm->getValueAs <vmime::charset>();
+vmime::charset ch1;  // default charset
+vmime::shared_ptr <vmime::parameter> prm = field->findNonEmptyParameter("charset");
+
+if (prm) {
+   ch1 = prm->getValueAs <vmime::charset>();
+}
 
 // 2. Second solution: the simple way
-const charset ch2 = field->getCharset();
+const vmime::charset ch2 = field->getCharset();
 \end{lstlisting}
 
-\vnote{In both cases, an exception {\vcode no\_such\_parameter} can be
-thrown if the parameter does not exist, so be sure to catch it.}
+\vnote{{\vcode findParameter()} returns NULL if the parameter does not exist.
+An empty value, such as {\vcode charset=""}, is well-formed but carries no
+information: {\vcode findNonEmptyParameter()} and the typed accessors treat
+it as if the parameter did not exist. In both cases, {\vcode hasCharset()}
+returns false and {\vcode getCharset()} returns a default value.}
 
 \begin{table}[ht!]
 \begin{center}

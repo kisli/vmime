@@ -47,7 +47,8 @@ public:
 
 	/** Test whether the "boundary" parameter is set.
 	  *
-	  * @return true if the "boundary" parameter is set, or false otherwise
+	  * @return true if the "boundary" parameter is set to a non-empty
+	  * value, or false otherwise
 	  */
 	bool hasBoundary() const;
 
@@ -69,7 +70,8 @@ public:
 
 	/** Test whether the "charset" parameter is set.
 	  *
-	  * @return true if the "charset" parameter is set, or false otherwise
+	  * @return true if the "charset" parameter is set to a non-empty
+	  * value, or false otherwise
 	  */
 	bool hasCharset() const;
 
@@ -89,7 +91,8 @@ public:
 
 	/** Test whether the "report-type" parameter is set.
 	  *
-	  * @return true if the "report-type" parameter is set, or false otherwise
+	  * @return true if the "report-type" parameter is set to a non-empty
+	  * value, or false otherwise
 	  */
 	bool hasReportType() const;
 

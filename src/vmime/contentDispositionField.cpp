@@ -41,13 +41,13 @@ contentDispositionField::contentDispositionField(contentDispositionField&)
 
 bool contentDispositionField::hasCreationDate() const {
 
-	return hasParameter("creation-date");
+	return findNonEmptyParameter("creation-date") != nullptr;
 }
 
 
 datetime contentDispositionField::getCreationDate() const {
 
-	shared_ptr <parameter> param = findParameter("creation-date");
+	shared_ptr <parameter> param = findNonEmptyParameter("creation-date");
 
 	if (param) {
 		return param->getValueAs <datetime>();
@@ -65,13 +65,13 @@ void contentDispositionField::setCreationDate(const datetime& creationDate) {
 
 bool contentDispositionField::hasModificationDate() const {
 
-	return hasParameter("modification-date");
+	return findNonEmptyParameter("modification-date") != nullptr;
 }
 
 
 datetime contentDispositionField::getModificationDate() const {
 
-	shared_ptr <parameter> param = findParameter("modification-date");
+	shared_ptr <parameter> param = findNonEmptyParameter("modification-date");
 
 	if (param) {
 		return param->getValueAs <datetime>();
@@ -89,13 +89,13 @@ void contentDispositionField::setModificationDate(const datetime& modificationDa
 
 bool contentDispositionField::hasReadDate() const {
 
-	return hasParameter("read-date");
+	return findNonEmptyParameter("read-date") != nullptr;
 }
 
 
 datetime contentDispositionField::getReadDate() const {
 
-	shared_ptr <parameter> param = findParameter("read-date");
+	shared_ptr <parameter> param = findNonEmptyParameter("read-date");
 
 	if (param) {
 		return param->getValueAs <datetime>();
@@ -113,13 +113,13 @@ void contentDispositionField::setReadDate(const datetime& readDate) {
 
 bool contentDispositionField::hasFilename() const {
 
-	return hasParameter("filename");
+	return findNonEmptyParameter("filename") != nullptr;
 }
 
 
 word contentDispositionField::getFilename() const {
 
-	shared_ptr <parameter> param = findParameter("filename");
+	shared_ptr <parameter> param = findNonEmptyParameter("filename");
 
 	if (param) {
 		return param->getValue();
@@ -137,13 +137,13 @@ void contentDispositionField::setFilename(const word& filename) {
 
 bool contentDispositionField::hasSize() const {
 
-	return hasParameter("size");
+	return findNonEmptyParameter("size") != nullptr;
 }
 
 
 string contentDispositionField::getSize() const {
 
-	shared_ptr <parameter> param = findParameter("size");
+	shared_ptr <parameter> param = findNonEmptyParameter("size");
 
 	if (param) {
 		return param->getValue().getBuffer();

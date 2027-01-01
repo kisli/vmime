@@ -318,6 +318,24 @@ VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 		p->parse(data);
 
 		VASSERT_EQ("2", false, vmime::attachmentHelper::isBodyPartAnAttachment(p));
+
+		// A "name" parameter on Content-Type makes it an attachment (RFC 1341),
+		// but not an empty one
+		data = "Content-Type: application/octet-stream; name=\"bar.bin\"\r\n"
+			"Content-Id: <bar@vmime.org>\r\n"
+			"\r\nFoo\r\n";
+
+		p->parse(data);
+
+		VASSERT_EQ("3", true, vmime::attachmentHelper::isBodyPartAnAttachment(p));
+
+		data = "Content-Type: application/octet-stream; name=\"\"\r\n"
+			"Content-Id: <bar@vmime.org>\r\n"
+			"\r\nFoo\r\n";
+
+		p->parse(data);
+
+		VASSERT_EQ("4", false, vmime::attachmentHelper::isBodyPartAnAttachment(p));
 	}
 
 	// Header only, for the root part or not
@@ -375,6 +393,14 @@ VMIME_TEST_SUITE_BEGIN(attachmentHelperTest)
 		);
 
 		VASSERT_EQ("2", "type.pdf", vmime::attachmentHelper::getAttachmentName(hdr).getBuffer());
+
+		// An empty "filename" parameter is ignored
+		hdr.parse(
+			"Content-Type: application/pdf; name=\"type.pdf\"\r\n"
+			"Content-Disposition: attachment; filename=\"\"\r\n"
+		);
+
+		VASSERT_EQ("2b", "type.pdf", vmime::attachmentHelper::getAttachmentName(hdr).getBuffer());
 
 		// No name
 		hdr.parse("Content-Type: application/pdf\r\n");
